@@ -1,0 +1,4 @@
+CI-owned supply-chain evidence:
+- .github/workflows/delivery.yml builds the container, runs Trivy, and generates an SBOM artifact.
+- Registry publish, signing, and provenance attestation remain scaffolded and commented out until a real registry and signing identity are available.
+- Local evidence records docker verify output; canonical SBOM and scan artifacts are expected from CI runs.

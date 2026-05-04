@@ -1,0 +1,24 @@
+package layouts
+
+templ Base(title string, content templ.Component) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title }</title>
+			<style>
+				:root{color-scheme:light;font-family:system-ui,sans-serif;}*{box-sizing:border-box}body{margin:0;background:#f4f1e8;color:#1f2937}main{min-height:100vh;display:grid;place-items:center;padding:2rem}.shell{width:min(100%,56rem);background:#fffdf8;border:1px solid #d6d0c4;border-radius:24px;padding:3rem;box-shadow:0 20px 60px rgba(43,37,23,.08)}h1{margin:0 0 1rem;font-size:clamp(2rem,6vw,4rem);line-height:1}p{margin:0;font-size:1.1rem;line-height:1.7;color:#4b5563}.eyebrow{display:inline-block;margin-bottom:1rem;font-size:.8rem;letter-spacing:.14em;text-transform:uppercase;color:#9a3412}
+			</style>
+		</head>
+		<body>
+			<main>
+				<div class="shell">
+					if content != nil {
+						@content
+					}
+				</div>
+			</main>
+		</body>
+	</html>
+}

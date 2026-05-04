@@ -1,0 +1,28 @@
+$ make verify
+make[1]: Entering directory '/home/chris/work/abnormal-bytes/demo-go-app'
+templ generate -path .
+(✓) Complete [ updates=0 duration=3.299306ms ]
+GOCACHE=/tmp/go-build go test ./...
+?   	github.com/abnormal-bytes/demo-go-app/cmd/version	[no test files]
+?   	github.com/abnormal-bytes/demo-go-app/cmd/web	[no test files]
+?   	github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/pages	[no test files]
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/referenceapi	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/middleware	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/router	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/api	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/auth	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/config	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/conformance	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/models	(cached)
+ok  	github.com/abnormal-bytes/demo-go-app/internal/observability	(cached)
+?   	github.com/abnormal-bytes/demo-go-app/internal/ui/layouts	[no test files]
+?   	github.com/abnormal-bytes/demo-go-app/internal/ui/pages	[no test files]
+ok  	github.com/abnormal-bytes/demo-go-app/internal/version	(cached)
+GOCACHE=/tmp/go-build go vet ./...
+GOTOOLCHAIN=go1.26.2 GOCACHE=/tmp/go-build go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+GOTOOLCHAIN=go1.26.2 GOCACHE=/tmp/go-build go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run
+GOTOOLCHAIN=go1.26.2 GOCACHE=/tmp/go-build go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+No vulnerabilities found.
+GOTOOLCHAIN=go1.26.2 GOCACHE=/tmp/go-build go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet ./...
+make[1]: Leaving directory '/home/chris/work/abnormal-bytes/demo-go-app'

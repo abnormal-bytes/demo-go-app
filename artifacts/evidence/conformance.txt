@@ -1,0 +1,11 @@
+$ make conformance
+make[1]: Entering directory '/home/chris/work/abnormal-bytes/demo-go-app'
+templ generate -path .
+(✓) Complete [ updates=0 duration=2.903562ms ]
+mkdir -p ./bin
+GOCACHE=/tmp/go-build go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o ./bin/web ./cmd/web
+docker compose -f tools/docker/compose.yaml up -d postgres
+ Container docker-postgres-1  Running
+GOCACHE=/tmp/go-build CONFORMANCE_BINARY="./bin/web" CONFORMANCE_DATABASE_URL="postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable" go test -count=1 ./internal/conformance
+ok  	github.com/abnormal-bytes/demo-go-app/internal/conformance	0.266s
+make[1]: Leaving directory '/home/chris/work/abnormal-bytes/demo-go-app'

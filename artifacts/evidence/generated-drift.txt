@@ -1,0 +1,3 @@
+$ ./tools/check-generated-drift.sh
+(✓) Complete [ updates=0 duration=4.920374ms ]
+No tracked generated files found.

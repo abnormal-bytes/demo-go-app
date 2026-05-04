@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpassword
+      POSTGRES_DB: demo-go-app
+    ports:
+      - "15432:5432"
+    volumes:
+      - timetrail_dev_pgdata:/var/lib/postgresql/data
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+      - ../../internal/db/migrations:/app/db/migrations:ro
+      - ../../internal/db/seed:/app/db/seed:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d demo-go-app"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  timetrail_dev_pgdata:
+    name: timetrail_dev_pgdata

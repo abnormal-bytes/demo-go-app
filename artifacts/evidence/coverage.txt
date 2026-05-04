@@ -1,0 +1,11 @@
+$ GOCACHE=/tmp/go-build go test -cover ./cmd/web/handlers/referenceapi ./cmd/web/handlers/systems ./cmd/web/middleware ./cmd/web/router ./internal/api ./internal/auth ./internal/config ./internal/models ./internal/observability ./internal/version
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/referenceapi	(cached)	coverage: 100.0% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems	(cached)	coverage: 67.9% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/middleware	(cached)	coverage: 91.7% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/cmd/web/router	0.011s	coverage: 86.4% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/api	(cached)	coverage: 65.2% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/auth	(cached)	coverage: 76.0% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/config	(cached)	coverage: 72.3% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/models	(cached)	coverage: 22.5% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/observability	(cached)	coverage: 80.0% of statements
+ok  	github.com/abnormal-bytes/demo-go-app/internal/version	(cached)	coverage: 100.0% of statements

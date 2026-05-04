@@ -1,0 +1,28 @@
+# Built artifacts
+/web
+/bin/
+/bin/*
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Logs and temp files
+*.log
+tmp/
+temp/
+
+# Docker/Postgres local bind-mount data, if used later.
+tools/docker/postgres/data/
+
+# AI assistant and editor-agent local state
+.codex
+.codex/
+.cursor/
+.windsurf/
+.aider*
+.claude/
+.continue/
+.opencode/
+.qodo/

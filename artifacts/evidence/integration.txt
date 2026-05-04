@@ -1,0 +1,9 @@
+$ make test-integration
+make[1]: Entering directory '/home/chris/work/abnormal-bytes/demo-go-app'
+docker compose -f tools/docker/compose.yaml up -d postgres
+ Container docker-postgres-1  Running
+GOCACHE=/tmp/go-build go run github.com/pressly/goose/v3/cmd/goose@v3.24.2 -dir ./internal/db/migrations postgres "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable" up
+2026/04/26 19:47:12 goose: no migrations to run. current version: 2
+GOCACHE=/tmp/go-build DATABASE_URL="postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable" go test -count=1 -tags=integration ./internal/models
+ok  	github.com/abnormal-bytes/demo-go-app/internal/models	0.036s
+make[1]: Leaving directory '/home/chris/work/abnormal-bytes/demo-go-app'
