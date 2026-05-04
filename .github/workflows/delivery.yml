@@ -109,7 +109,7 @@ jobs:
           output-file: timetrail-app.spdx.json
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: timetrail-app-sbom
           path: timetrail-app.spdx.json
