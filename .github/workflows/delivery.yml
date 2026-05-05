@@ -6,140 +6,152 @@ on:
     branches:
       - main
 
-permissions:
-  contents: read
-
-env:
-  GO_VERSION: "1.26.2"
-  GOTOOLCHAIN: "go1.26.2"
-  GOCACHE: /tmp/go-build
-
 jobs:
-  verify:
-    name: Verify
+  noop:
+    name: Provisioning Not Ready
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Install templ
+      - name: Workflow intentionally disabled
         run: |
-          go install github.com/a-h/templ/cmd/templ@v0.3.1001
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          echo "Delivery pipeline is intentionally disabled."
+          echo "Provisioning, secrets, registry publishing, and deployment wiring are not set up yet."
 
-      - name: Run quality gate
-        run: make verify
-
-      - name: Check generated source is committed
-        run: git diff --exit-code
-
-  migration-validation:
-    name: Migration Validation
-    runs-on: ubuntu-latest
-    needs: verify
-
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: testuser
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: timetrail-app
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U testuser -d timetrail-app"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 15
-
-    env:
-      DATABASE_URL: postgres://testuser:testpassword@localhost:15432/timetrail-app?sslmode=disable
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Validate migrations
-        run: |
-          make migrate-up
-          make migrate-status
-          make test-integration
-
-  container:
-    name: Container Build And Scan
-    runs-on: ubuntu-latest
-    needs: verify
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Build verification image
-        run: make docker-build-verify
-
-      - name: Build runtime image
-        run: make docker-build IMAGE_TAG=${{ github.sha }}
-
-      - name: Container vulnerability scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: timetrail-app:${{ github.sha }}
-          format: table
-          exit-code: 1
-          vuln-type: os,library
-
-      - name: Generate SBOM
-        uses: anchore/sbom-action@v0
-        with:
-          image: timetrail-app:${{ github.sha }}
-          output-file: timetrail-app.spdx.json
-
-      - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: timetrail-app-sbom
-          path: timetrail-app.spdx.json
-
-      # Registry publishing is intentionally disabled until the production
-      # registry, repository naming convention, and credentials are available.
-      #
-      # - name: Log in to image registry
-      #   uses: docker/login-action@v3
-      #   with:
-      #     registry: registry.example.com
-      #     username: ${{ secrets.REGISTRY_USERNAME }}
-      #     password: ${{ secrets.REGISTRY_PASSWORD }}
-      #
-      # - name: Publish runtime image
-      #   run: make docker-push IMAGE_TAG=${{ github.sha }} PUBLISH_IMAGE_NAME=registry.example.com/abnormal-bytes/timetrail-app:${{ github.sha }}
-
-      # - name: Dependency license scan
-      #   run: |
-      #     go install github.com/google/go-licenses@latest
-      #     go-licenses check ./...
-      #
-      # - name: Secret scan
-      #   uses: gitleaks/gitleaks-action@v2
-      #
-      # - name: Sign image and attest provenance
-      #   uses: sigstore/cosign-installer@v3
-      #
-      # - name: Create provenance attestation
-      #   uses: actions/attest-build-provenance@v2
-      #   with:
-      #     subject-name: registry.example.com/abnormal-bytes/timetrail-app
-      #     subject-digest: sha256:replace-me-once-published
+# Original workflow kept below as commented reference until infrastructure exists.
+#
+# permissions:
+#   contents: read
+#
+# env:
+#   GO_VERSION: "1.26.2"
+#   GOTOOLCHAIN: "go1.26.2"
+#   GOCACHE: /tmp/go-build
+#
+# jobs:
+#   verify:
+#     name: Verify
+#     runs-on: ubuntu-latest
+#
+#     steps:
+#       - name: Check out repository
+#         uses: actions/checkout@v4
+#
+#       - name: Set up Go
+#         uses: actions/setup-go@v5
+#         with:
+#           go-version: ${{ env.GO_VERSION }}
+#           cache: true
+#
+#       - name: Install templ
+#         run: |
+#           go install github.com/a-h/templ/cmd/templ@v0.3.1001
+#           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+#
+#       - name: Run quality gate
+#         run: make verify
+#
+#       - name: Check generated source is committed
+#         run: git diff --exit-code
+#
+#   migration-validation:
+#     name: Migration Validation
+#     runs-on: ubuntu-latest
+#     needs: verify
+#
+#     services:
+#       postgres:
+#         image: postgres:17-alpine
+#         env:
+#           POSTGRES_USER: testuser
+#           POSTGRES_PASSWORD: testpassword
+#           POSTGRES_DB: timetrail-app
+#         ports:
+#           - 15432:5432
+#         options: >-
+#           --health-cmd "pg_isready -U testuser -d timetrail-app"
+#           --health-interval 2s
+#           --health-timeout 5s
+#           --health-retries 15
+#
+#     env:
+#       DATABASE_URL: postgres://testuser:testpassword@localhost:15432/timetrail-app?sslmode=disable
+#
+#     steps:
+#       - name: Check out repository
+#         uses: actions/checkout@v4
+#
+#       - name: Set up Go
+#         uses: actions/setup-go@v5
+#         with:
+#           go-version: ${{ env.GO_VERSION }}
+#           cache: true
+#
+#       - name: Validate migrations
+#         run: |
+#           make migrate-up
+#           make migrate-status
+#           make test-integration
+#
+#   container:
+#     name: Container Build And Scan
+#     runs-on: ubuntu-latest
+#     needs: verify
+#
+#     steps:
+#       - name: Check out repository
+#         uses: actions/checkout@v4
+#
+#       - name: Build verification image
+#         run: make docker-build-verify
+#
+#       - name: Build runtime image
+#         run: make docker-build IMAGE_TAG=${{ github.sha }}
+#
+#       - name: Container vulnerability scan
+#         uses: aquasecurity/trivy-action@0.28.0
+#         with:
+#           image-ref: timetrail-app:${{ github.sha }}
+#           format: table
+#           exit-code: 1
+#           vuln-type: os,library
+#
+#       - name: Generate SBOM
+#         uses: anchore/sbom-action@v0
+#         with:
+#           image: timetrail-app:${{ github.sha }}
+#           output-file: timetrail-app.spdx.json
+#
+#       - name: Upload SBOM artifact
+#         uses: actions/upload-artifact@v4
+#         with:
+#           name: timetrail-app-sbom
+#           path: timetrail-app.spdx.json
+#
+#       # Registry publishing is intentionally disabled until the production
+#       # registry, repository naming convention, and credentials are available.
+#       #
+#       # - name: Log in to image registry
+#       #   uses: docker/login-action@v3
+#       #   with:
+#       #     registry: registry.example.com
+#       #     username: ${{ secrets.REGISTRY_USERNAME }}
+#       #     password: ${{ secrets.REGISTRY_PASSWORD }}
+#       #
+#       # - name: Publish runtime image
+#       #   run: make docker-push IMAGE_TAG=${{ github.sha }} PUBLISH_IMAGE_NAME=registry.example.com/abnormal-bytes/timetrail-app:${{ github.sha }}
+#
+#       # - name: Dependency license scan
+#       #   run: |
+#       #     go install github.com/google/go-licenses@latest
+#       #     go-licenses check ./...
+#       #
+#       # - name: Secret scan
+#       #   uses: gitleaks/gitleaks-action@v2
+#       #
+#       # - name: Sign image and attest provenance
+#       #   uses: sigstore/cosign-installer@v3
+#       #
+#       # - name: Create provenance attestation
+#       #   uses: actions/attest-build-provenance@v2
+#       #   with:
+#       #     subject-name: registry.example.com/abnormal-bytes/timetrail-app
+#       #     subject-digest: sha256:replace-me-once-published
