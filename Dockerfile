@@ -34,7 +34,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs
 	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
 	-o /out/ ./cmd/web ./cmd/migrate
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
 ARG VERSION=dev
 ARG VCS_REF=unknown
