@@ -133,7 +133,7 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
         {{- with .Values.sidecars }}
-        {{- toYaml . | nindent 8 }}
+        {{- include "app.hardenedContainers" (dict "root" $ "containers" .) | nindent 8 }}
         {{- end }}
       {{- with .Values.extraVolumes }}
       volumes:

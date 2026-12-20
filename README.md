@@ -9,7 +9,7 @@ make run                          # app on :8080, management on 127.0.0.1:8081, 
 make run DEPENDENCIES=postgres    # also starts a dev Postgres, migrates it, and requires it for readiness
 ```
 
-Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1001`), Docker (for Postgres and image builds), Helm (for the chart).
+Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1118`), Docker (for Postgres and image builds), Helm (for the chart).
 
 ## What you get
 
@@ -57,6 +57,7 @@ make test                # unit tests
 make test-integration    # model tests against dev Postgres
 make conformance         # black-box tests of the built binary (no database needed)
 make verify              # the full quality gate
+make kind-test           # build, load into kind, install the chart, smoke test
 make migrate-up          # apply the embedded migrations to the dev DB (docs/database.md)
 make docker-build        # runtime image
 make chart-lint          # lint and render the Helm chart

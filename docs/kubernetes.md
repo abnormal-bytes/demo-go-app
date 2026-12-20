@@ -17,11 +17,12 @@ helm install my-svc charts/demo-go-app \
 
 | Concern | What the chart does |
 | --- | --- |
-| Meta server | `META_HOST` is the **pod IP** (downward API), so kubelet can reach it. Pod IPs are private, so no `ALLOW_PUBLIC_META_HOST` is needed. The meta port is on the pod, not on the app Service. |
+| Meta server | `META_HOST` is the **pod IP** (downward API), so kubelet can reach it. Pod IPs are private, so no `ALLOW_PUBLIC_META_HOST` is needed. The meta port is on the pod, not on the app Service, and `kubectl port-forward` cannot reach it (it connects to loopback). To look at a pod, use `kubectl debug` with a curl image and `curl http://$(hostname -i):8081/readyz`; the install notes print the exact commands. |
 | Probes | startup and liveness: `GET /healthz`. readiness: `GET /readyz` (process listening **and** every declared dependency healthy). Both are unauthenticated by design. |
 | Dependencies | `config.dependencies` becomes `DEPENDENCIES`. Credentials come from Secrets via `secretEnv` (or `envFrom`); never put them in `values.yaml`. |
 | Secrets | `secretEnv` entries become `secretKeyRef`s. `metaAuth.existingSecret` adds `META_AUTH_TOKEN` to protect `/metrics`, `/version` and `/status`. |
 | Metrics | `metrics.serviceMonitor.enabled` creates a cluster-internal `<name>-meta` Service and a ServiceMonitor (needs Prometheus Operator CRDs). Give it `bearerTokenSecret` if `metaAuth` is set. |
+| Sidecars | `sidecars` and `migrations.initContainers` inherit the chart's hardened `securityContext` (non-root, read-only filesystem, no capabilities) unless they set their own, so they pass the `restricted` Pod Security level. |
 | Managed databases | `sidecars` (for example the Cloud SQL Auth Proxy), `extraVolumes` and `extraVolumeMounts` (CA bundles) cover Cloud SQL and similar. |
 | Hardening | non-root numeric UID 10001, read-only root filesystem, all capabilities dropped, no privilege escalation, RuntimeDefault seccomp, no service-account token mounted. |
 | Network | NetworkPolicy (default on) allows the app port from `appIngressFrom` (default: anyone who can route to it) and the meta port only from `metaIngressFrom` (default: nobody but kubelet). Egress is not restricted. |
@@ -46,3 +47,9 @@ On SIGTERM the service:
 - **Migrations:** `migrations.enabled: true` runs the image's `migrate` binary as a pre-install/pre-upgrade Job with its own credential (`MIGRATE_DATABASE_URL`); see [database.md](database.md). It applies migrations to an existing database and never creates one.
 - **Image tag** defaults to the chart `appVersion`. CI should always pass `--set image.tag=<git sha or release>`.
 - The chart is linted and rendered in CI (`make chart-lint`, including an all-options values file at `charts/demo-go-app/ci/`), but nothing here deploys to a cluster; pipeline and registry wiring are yours.
+
+## Try it locally
+
+`make kind-test` builds the image, creates a [kind](https://kind.sigs.k8s.io) cluster, installs the chart standalone and checks the Service answers. `make kind-down` removes the cluster. If kind needs a fixed API port on your machine, pass `KIND_CONFIG=path/to/kind.yaml`.
+
+Verified this way: a rolling restart under continuous load drops no requests; a database outage makes pods unready (traffic drains, no restarts) and they recover on their own; a failing migration fails the release and leaves the old pods serving; production mode refuses a remote database without TLS; the chart passes the `restricted` Pod Security level.

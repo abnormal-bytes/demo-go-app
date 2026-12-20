@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template terraform-check
+.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template terraform-check kind-test kind-down
 
 APP_NAME := demo-go-app
 CMD_PATH := ./cmd/web
@@ -58,6 +58,8 @@ help:
 	@echo "  make db-seed-dev              Apply development seed data"
 	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
 	@echo "  make chart-lint               Lint and render the Helm chart"
+	@echo "  make kind-test                Build, load into a kind cluster, install the chart, smoke test"
+	@echo "  make kind-down                Delete the kind cluster"
 	@echo "  make terraform-check          Format-check and validate terraform/"
 
 fmt:
@@ -182,3 +184,22 @@ terraform-check:
 	terraform -chdir=terraform fmt -check -recursive
 	terraform -chdir=terraform init -backend=false -input=false >/dev/null
 	terraform -chdir=terraform validate
+
+# Local cluster test: the same image and chart that production uses, standalone
+# (no dependencies). KIND_CONFIG is optional, e.g. a kind config that pins the
+# API server port on Docker Desktop with WSL mirrored networking.
+KIND_CLUSTER ?= $(APP_NAME)
+KIND_CONFIG ?=
+KIND_CTX = kind-$(KIND_CLUSTER)
+
+kind-test: docker-build
+	kind get clusters | grep -qx '$(KIND_CLUSTER)' || kind create cluster --name $(KIND_CLUSTER) $(if $(KIND_CONFIG),--config $(KIND_CONFIG)) --wait 120s
+	docker tag $(IMAGE_NAME) $(APP_NAME):kind
+	kind load docker-image $(APP_NAME):kind --name $(KIND_CLUSTER)
+	helm --kube-context $(KIND_CTX) upgrade --install $(APP_NAME) $(CHART_DIR) -n $(APP_NAME) --create-namespace \
+		--set image.repository=$(APP_NAME) --set image.tag=kind --set image.pullPolicy=Never --wait --timeout 120s
+	kubectl --context $(KIND_CTX) -n $(APP_NAME) run smoke --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 \
+		--command -- curl -fsS -o /dev/null -w "GET / via Service: %{http_code}\n" http://$(APP_NAME)/
+
+kind-down:
+	kind delete cluster --name $(KIND_CLUSTER)

@@ -10,7 +10,7 @@ RUN apk add --no-cache ca-certificates make
 FROM base AS deps
 COPY go.mod go.sum ./
 RUN go mod download
-RUN go install github.com/a-h/templ/cmd/templ@v0.3.1001
+RUN go install github.com/a-h/templ/cmd/templ@v0.3.1118
 
 FROM deps AS source
 COPY . .

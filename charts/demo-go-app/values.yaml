@@ -174,7 +174,8 @@ networkPolicy:
 
 # Hooks for managed-database connectivity. Examples: mount a CA bundle for
 # sslmode=verify-ca (extraVolumes + extraVolumeMounts), or run the Cloud SQL Auth
-# Proxy next to the app (sidecars) and connect to 127.0.0.1.
+# Proxy next to the app (sidecars) and connect to 127.0.0.1. Sidecars and migration
+# init containers inherit `securityContext` below unless they set their own.
 extraVolumes: []
 extraVolumeMounts: []
 sidecars: []

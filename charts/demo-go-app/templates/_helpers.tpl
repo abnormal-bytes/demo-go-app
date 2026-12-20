@@ -47,3 +47,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "app.metaServiceEnabled" -}}
 {{- if or .Values.metaService.enabled .Values.metrics.serviceMonitor.enabled }}true{{- end }}
 {{- end }}
+
+{{/*
+Extra containers (sidecars, migration init containers) start from the chart's
+hardened securityContext; anything the container sets itself wins. Usage:
+  include "app.hardenedContainers" (dict "root" $ "containers" .Values.sidecars)
+*/}}
+{{- define "app.hardenedContainers" -}}
+{{- $out := list -}}
+{{- range .containers -}}
+{{- $c := deepCopy . -}}
+{{- $_ := set $c "securityContext" (mergeOverwrite (deepCopy $.root.Values.securityContext) (default dict $c.securityContext)) -}}
+{{- $out = append $out $c -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end }}
