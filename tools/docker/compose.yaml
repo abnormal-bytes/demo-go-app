@@ -1,4 +1,6 @@
-# Local development infrastructure. Only what the service declares in
+# Local development and CI infrastructure ONLY. Production databases (Cloud SQL
+# and similar) already exist; the service just gets a connection string.
+# Only what the service declares in
 # DEPENDENCIES is needed; `make run` with no DEPENDENCIES starts nothing here.
 #
 # Adding redis/rabbitmq for local work? Add a service below the same way and

@@ -13,12 +13,10 @@ GOSEC ?= go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
-GOOSE ?= go run github.com/pressly/goose/v3/cmd/goose@v3.24.2
 TEMPL ?= templ
 
 COMPOSE_FILE ?= tools/docker/compose.yaml
 DATABASE_URL ?= postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable
-MIGRATIONS_DIR ?= ./internal/db/migrations
 
 # make run DEPENDENCIES=postgres starts the dev database and enables the postgres
 # dependency. With no DEPENDENCIES the service runs on its own.
@@ -56,7 +54,7 @@ help:
 	@echo "  make verify                   Format check, generate, test, lint, vuln check, security scan"
 	@echo "  make fmt / fmt-check          Format / check formatting"
 	@echo "  make compose-up/down/reset-db Manage the dev database"
-	@echo "  make migrate-up/down/status   Run goose migrations"
+	@echo "  make migrate-up/down/status   Run the embedded migrations (cmd/migrate) on the dev DB"
 	@echo "  make db-seed-dev              Apply development seed data"
 	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
 	@echo "  make chart-lint               Lint and render the Helm chart"
@@ -80,6 +78,7 @@ templ: generate
 build: templ
 	mkdir -p $(BIN_DIR)
 	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BINARY) $(CMD_PATH)
+	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/migrate ./cmd/migrate
 
 run: templ $(RUN_PREREQS)
 	GOCACHE=$(GOCACHE) PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" OTEL_TRACES_EXPORTER="$(TRACES)" DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
@@ -88,7 +87,7 @@ test: templ
 	GOCACHE=$(GOCACHE) go test ./...
 
 test-integration: migrate-up
-	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models
+	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models ./cmd/migrate
 
 conformance: build
 	GOCACHE=$(GOCACHE) CONFORMANCE_BINARY="$(CONFORMANCE_BINARY)" go test -count=1 ./internal/conformance
@@ -119,7 +118,7 @@ security-scan:
 verify: fmt-check generate test lint staticcheck golangci-lint vulncheck security-scan
 
 clean:
-	rm -f $(BINARY)
+	rm -f $(BINARY) $(BIN_DIR)/migrate
 
 compose-up:
 	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
@@ -136,13 +135,13 @@ db-seed-dev: migrate-up
 db-wait: compose-up
 
 migrate-up: db-wait
-	GOCACHE=$(GOCACHE) $(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" up
+	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go run ./cmd/migrate up
 
 migrate-down: db-wait
-	GOCACHE=$(GOCACHE) $(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" down
+	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go run ./cmd/migrate down
 
 migrate-status: db-wait
-	GOCACHE=$(GOCACHE) $(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" status
+	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go run ./cmd/migrate status
 
 docker-build:
 	docker build -f $(DOCKERFILE) --target runtime --build-arg VCS_REF=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_TIME) -t $(IMAGE_NAME) .

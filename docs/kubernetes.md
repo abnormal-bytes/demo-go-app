@@ -22,6 +22,7 @@ helm install my-svc charts/demo-go-app \
 | Dependencies | `config.dependencies` becomes `DEPENDENCIES`. Credentials come from Secrets via `secretEnv` (or `envFrom`); never put them in `values.yaml`. |
 | Secrets | `secretEnv` entries become `secretKeyRef`s. `metaAuth.existingSecret` adds `META_AUTH_TOKEN` to protect `/metrics`, `/version` and `/status`. |
 | Metrics | `metrics.serviceMonitor.enabled` creates a cluster-internal `<name>-meta` Service and a ServiceMonitor (needs Prometheus Operator CRDs). Give it `bearerTokenSecret` if `metaAuth` is set. |
+| Managed databases | `sidecars` (for example the Cloud SQL Auth Proxy), `extraVolumes` and `extraVolumeMounts` (CA bundles) cover Cloud SQL and similar. |
 | Hardening | non-root numeric UID 10001, read-only root filesystem, all capabilities dropped, no privilege escalation, RuntimeDefault seccomp, no service-account token mounted. |
 | Network | NetworkPolicy (default on) allows the app port from `appIngressFrom` (default: anyone who can route to it) and the meta port only from `metaIngressFrom` (default: nobody but kubelet). Egress is not restricted. |
 | Availability | 2 replicas, `maxUnavailable: 0` rollouts, a PodDisruptionBudget, and replicas spread across nodes. |
@@ -42,6 +43,6 @@ On SIGTERM the service:
 - **Dependency outage = all pods unready.** That is intentional for required dependencies. See [dependencies.md](dependencies.md) for when not to declare one.
 - **If your cluster uses publicly routable pod IPs**, the app refuses to start (a public meta bind needs `ALLOW_PUBLIC_META_HOST=true` and `META_AUTH_TOKEN`). Set both via `env`/`metaAuth` and restrict with NetworkPolicy.
 - **Behind an ingress controller**, set `config.trustedProxyCIDRs` to the controller's pod CIDR so client IPs are read correctly.
-- **Migrations** are not run by the chart; run them as a pre-deploy Job with the migration credential.
+- **Migrations:** `migrations.enabled: true` runs the image's `migrate` binary as a pre-install/pre-upgrade Job with its own credential (`MIGRATE_DATABASE_URL`); see [database.md](database.md). It applies migrations to an existing database and never creates one.
 - **Image tag** defaults to the chart `appVersion`. CI should always pass `--set image.tag=<git sha or release>`.
 - The chart is linted and rendered in CI (`make chart-lint`, including an all-options values file at `charts/demo-go-app/ci/`), but nothing here deploys to a cluster; pipeline and registry wiring are yours.

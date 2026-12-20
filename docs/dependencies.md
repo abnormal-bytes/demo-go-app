@@ -129,6 +129,10 @@ if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
 
 ## Postgres specifics
 
-Settings: `DATABASE_URL` (required, no default), `DB_MAX_CONNS` (10), `DB_MIN_CONNS` (0), `DB_MAX_CONN_LIFETIME` (1h), `DB_MAX_CONN_IDLE_TIME` (30m), `DB_HEALTH_CHECK_PERIOD` (1m). `APP_ENV=production` requires `sslmode=verify-full`.
+The database is **not** created by this template; in production you supply a connection string to an existing instance (Cloud SQL and similar). See [database.md](database.md) for connection patterns, roles, and migrations.
 
-Schema is owned by goose migrations in `internal/db/migrations`; see [database.md](database.md).
+Settings: `DATABASE_URL` (required, no default), `DB_MAX_CONNS` (10), `DB_MIN_CONNS` (0), `DB_MAX_CONN_LIFETIME` (1h), `DB_MAX_CONN_IDLE_TIME` (30m), `DB_HEALTH_CHECK_PERIOD` (1m). In `APP_ENV=production` the URL must use `sslmode=verify-full` or `verify-ca`, or connect over loopback or a unix socket (an Auth Proxy sidecar).
+
+## Why a `DEPENDENCIES` list?
+
+Each system keeps the usual one-URL-per-resource variable (`DATABASE_URL`, `REDIS_URL`, `AMQP_URL`), as in twelve-factor apps. The list says which of them this service **requires**. We chose an explicit list over "enabled if the variable is set" because the implicit version fails open: a missing or misspelled secret silently turns the check off and the pod reports ready without its database. With the list, a missing URL or unknown name stops startup. If you prefer another spelling, the variable is read in one place (`internal/config`) and set in one place in the chart (`config.dependencies`).

@@ -46,7 +46,7 @@ Everything comes from environment variables, and invalid values stop startup.
 | `SHUTDOWN_TIMEOUT` | `10s` | Time allowed to finish in-flight requests. |
 | `SESSION_SECRET` | dev default in development | Only for services using `internal/auth` sessions. |
 
-`DATABASE_URL` and `DB_*` pool settings belong to the postgres dependency; see [docs/dependencies.md](docs/dependencies.md).
+`DATABASE_URL` and `DB_*` pool settings belong to the postgres dependency, and `MIGRATE_DATABASE_URL` to the `migrate` command; see [docs/dependencies.md](docs/dependencies.md) and [docs/database.md](docs/database.md). In production the database is one you already have (for example Cloud SQL); the compose Postgres is for local development.
 
 ## Commands
 
@@ -57,7 +57,7 @@ make test                # unit tests
 make test-integration    # model tests against dev Postgres
 make conformance         # black-box tests of the built binary (no database needed)
 make verify              # the full quality gate
-make migrate-up          # goose migrations (see docs/database.md)
+make migrate-up          # apply the embedded migrations to the dev DB (docs/database.md)
 make docker-build        # runtime image
 make chart-lint          # lint and render the Helm chart
 ```
@@ -69,4 +69,4 @@ make chart-lint          # lint and render the Helm chart
 - [Observability](docs/observability.md): logs, metrics and their queries, tracing on/off
 - [Kubernetes](docs/kubernetes.md): the Helm chart, probes, shutdown
 - [Security](docs/security.md): defaults, secrets, sessions, threat model
-- [Database](docs/database.md): migrations and models
+- [Database](docs/database.md): connecting to Cloud SQL, roles, migrations, models

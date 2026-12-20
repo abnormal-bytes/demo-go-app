@@ -66,8 +66,11 @@ func TestParseConfigRejectsBadSettings(t *testing.T) {
 		want   string
 	}{
 		{"wrong scheme", "development", map[string]string{"DATABASE_URL": "mysql://x"}, "postgres or postgresql scheme"},
-		{"production without tls", "production", map[string]string{"DATABASE_URL": "postgres://u:p@h/db?sslmode=disable"}, "sslmode=verify-full"},
-		{"production require is not enough", "production", map[string]string{"DATABASE_URL": "postgres://u:p@h/db?sslmode=require"}, "sslmode=verify-full"},
+		{"production without tls", "production", map[string]string{"DATABASE_URL": "postgres://u:p@h/db?sslmode=disable"}, "sslmode=verify-full or verify-ca"},
+		{"production prefer on a remote host", "production", map[string]string{"DATABASE_URL": "postgres://u:p@10.1.2.3/db?sslmode=prefer"}, "sslmode=verify-full or verify-ca"},
+		{"production no sslmode on a remote host", "production", map[string]string{"DATABASE_URL": "postgres://u:p@db.example.test/db"}, "sslmode=verify-full or verify-ca"},
+		{"production remote socket-looking host is still remote", "production", map[string]string{"DATABASE_URL": "postgres://u:p@/db?host=db.example.test"}, "sslmode=verify-full or verify-ca"},
+		{"production require is not enough", "production", map[string]string{"DATABASE_URL": "postgres://u:p@h/db?sslmode=require"}, "sslmode=verify-full or verify-ca"},
 		{"min greater than max", "development", map[string]string{"DATABASE_URL": good, "DB_MIN_CONNS": "20", "DB_MAX_CONNS": "10"}, "DB_MIN_CONNS"},
 		{"bad duration", "development", map[string]string{"DATABASE_URL": good, "DB_MAX_CONN_LIFETIME": "soon"}, "DB_MAX_CONN_LIFETIME"},
 	}
@@ -86,5 +89,27 @@ func TestParseConfigAllowsProductionVerifyFull(t *testing.T) {
 		"DATABASE_URL": "postgres://user:pass@db.example.test/app?sslmode=verify-full",
 	})); err != nil {
 		t.Fatalf("parseConfig() error = %v", err)
+	}
+}
+
+func TestProductionTLSPolicy(t *testing.T) {
+	allowed := map[string]string{
+		"verify-full":                      "postgres://u:p@db.example.test/db?sslmode=verify-full",
+		"verify-ca for managed databases":  "postgres://u:p@10.1.2.3/db?sslmode=verify-ca&sslrootcert=/etc/db/ca.pem",
+		"auth proxy on localhost":          "postgres://u:p@localhost:5432/db?sslmode=disable",
+		"auth proxy on 127.0.0.1":          "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
+		"auth proxy on ipv6 loopback":      "postgres://u:p@[::1]:5432/db?sslmode=disable",
+		"unix socket (connector or proxy)": "postgres://u:p@/db?host=/cloudsql/proj:region:inst",
+	}
+	for name, databaseURL := range allowed {
+		t.Run("allows "+name, func(t *testing.T) {
+			if err := ValidateURL("production", databaseURL); err != nil {
+				t.Fatalf("ValidateURL() error = %v", err)
+			}
+		})
+	}
+
+	if err := ValidateURL("staging", "postgres://u:p@db.example.test/db?sslmode=disable"); err != nil {
+		t.Fatalf("staging should not enforce TLS policy: %v", err)
 	}
 }

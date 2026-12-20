@@ -1,5 +1,12 @@
 version: "2"
 linters:
+  settings:
+    errcheck:
+      # Writing to stdout/stderr in a CLI: there is nowhere to report a failure.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
   exclusions:
     rules:
       # Unchecked Close() on response bodies and listeners is idiomatic in tests.

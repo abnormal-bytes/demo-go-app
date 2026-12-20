@@ -58,6 +58,30 @@ metaAuth:
   existingSecret: ""
   key: token
 
+# Schema migrations, run as a Helm pre-install/pre-upgrade Job using the
+# `migrate` binary in the service image (same version as the code it migrates).
+# It applies the embedded migrations to an EXISTING database: it never creates
+# the database or roles. Give it a role that may change the schema, separate from
+# the runtime credential the app uses.
+migrations:
+  enabled: false
+  # Credentials for the migration role, for example:
+  #   secretEnv:
+  #     - {name: MIGRATE_DATABASE_URL, secretName: my-app-db-migrator, key: url}
+  secretEnv: []
+  env: {}
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  # The chart's own ServiceAccount does not exist yet at pre-install time, so the
+  # Job uses "default" unless you point it at an existing one (for example a
+  # Workload Identity service account with Cloud SQL access).
+  serviceAccountName: ""
+  # Native sidecars (Kubernetes 1.29+) such as the Cloud SQL Auth Proxy: an
+  # initContainer with restartPolicy: Always keeps running and is stopped when
+  # the Job's main container exits.
+  initContainers: []
+  resources: {}
+
 ports:
   app: 8080
   meta: 8081
@@ -145,6 +169,13 @@ networkPolicy:
   # metaIngressFrom:
   #   - namespaceSelector:
   #       matchLabels: {kubernetes.io/metadata.name: monitoring}
+
+# Hooks for managed-database connectivity. Examples: mount a CA bundle for
+# sslmode=verify-ca (extraVolumes + extraVolumeMounts), or run the Cloud SQL Auth
+# Proxy next to the app (sidecars) and connect to 127.0.0.1.
+extraVolumes: []
+extraVolumeMounts: []
+sidecars: []
 
 podAnnotations: {}
 podLabels: {}

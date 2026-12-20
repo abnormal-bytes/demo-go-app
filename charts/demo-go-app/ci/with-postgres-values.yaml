@@ -30,3 +30,23 @@ networkPolicy:
   metaIngressFrom:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: monitoring}
+migrations:
+  enabled: true
+  secretEnv:
+    - {name: MIGRATE_DATABASE_URL, secretName: demo-db-migrator, key: url}
+  serviceAccountName: demo-migrator
+  initContainers:
+    - name: cloud-sql-proxy
+      image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
+      restartPolicy: Always
+      args: ["--private-ip", "--exit-zero-on-sigterm", "proj:us-central1:demo"]
+extraVolumes:
+  - name: db-ca
+    secret: {secretName: demo-db-ca}
+extraVolumeMounts:
+  - {name: db-ca, mountPath: /etc/db, readOnly: true}
+sidecars:
+  - name: cloud-sql-proxy
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
+    args: ["--private-ip", "proj:us-central1:demo"]
+    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}

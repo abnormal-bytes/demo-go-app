@@ -6,7 +6,7 @@ What the template does by default, and what it deliberately leaves to you. Repor
 
 | Area | Control |
 | --- | --- |
-| Config | Fails fast on invalid values. Production requires `sslmode=verify-full` for Postgres. `SESSION_SECRET` is only needed by services that use sessions; if set outside development it must be 32+ characters with variety. A public meta bind requires `ALLOW_PUBLIC_META_HOST=true` **and** `META_AUTH_TOKEN`. `META_AUTH_TOKEN` must be 16+ characters. Unknown `DEPENDENCIES` stop startup. |
+| Config | Fails fast on invalid values. Production requires `sslmode=verify-full` or `verify-ca` for Postgres, or a loopback/unix-socket connection (Auth Proxy sidecar). `SESSION_SECRET` is only needed by services that use sessions; if set outside development it must be 32+ characters with variety. A public meta bind requires `ALLOW_PUBLIC_META_HOST=true` **and** `META_AUTH_TOKEN`. `META_AUTH_TOKEN` must be 16+ characters. Unknown `DEPENDENCIES` stop startup. |
 | Management plane | Separate listener, loopback by default, never on the app mux. Only `/healthz` and `/readyz` are open (up/down only); `/metrics`, `/version`, `/status` need the bearer token when one is set (compared in constant time). `META_VERSION_MODE`: `redacted` (default), `full`, `off`. |
 | HTTP headers | CSP (`default-src 'self'`, no inline script/style), Referrer-Policy, Permissions-Policy, COOP, CORP, `nosniff`, `X-Frame-Options: DENY`, HSTS in production. Present on every response including 404, 500 and timeouts. COEP is intentionally absent. |
 | Limits | 1 MiB request body, 5s route timeout, server read/write/idle timeouts. |

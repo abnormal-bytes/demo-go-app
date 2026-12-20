@@ -5,6 +5,7 @@ How this codebase is organised, and the rules every service built from it follow
 ## Layout
 
 ```
+cmd/migrate/        applies the embedded migrations to an existing database (ships in the image)
 cmd/web/
   main.go            composition root: config -> logger -> dependencies -> routers -> servers
   dependencies.go    THE place external dependencies are registered (see dependencies.md)
@@ -21,7 +22,7 @@ internal/
   auth/              password hashing, sessions, CSRF (opt-in; not wired by default)
   observability/     logger setup, trace propagation, security/audit events
   ui/                templ components (layouts, pages) and embedded static assets
-  db/                goose migrations and dev seed data
+  db/                embedded goose migrations (internal/db/migrations) and dev seed data
 charts/<service>/    Helm chart
 ```
 

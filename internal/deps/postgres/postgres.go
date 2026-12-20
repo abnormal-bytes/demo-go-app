@@ -5,7 +5,9 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/abnormal-bytes/demo-go-app/internal/deps"
@@ -89,6 +91,19 @@ func int32Setting(lookup envx.Lookup, key string, def, min, max int) (int32, err
 	return int32(value), err // #nosec G115 -- bounded by min/max above
 }
 
+// ValidateURL applies the connection policy for APP_ENV. In production the
+// connection must be authenticated and encrypted end to end: sslmode=verify-full
+// or verify-ca. The exception is a loopback address or unix socket, which is how
+// a sidecar such as the Cloud SQL Auth Proxy is reached: the proxy encrypts the
+// hop to the database, and traffic to it never leaves the pod.
+//
+// verify-ca is accepted because managed databases (Cloud SQL by default) present
+// server certificates whose names do not match the instance IP, so verify-full
+// fails there.
+func ValidateURL(appEnv, databaseURL string) error {
+	return validateURL(appEnv, databaseURL)
+}
+
 func validateURL(appEnv, databaseURL string) error {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
@@ -100,8 +115,39 @@ func validateURL(appEnv, databaseURL string) error {
 	if appEnv != "production" {
 		return nil
 	}
-	if sslmode := parsed.Query().Get("sslmode"); sslmode != "verify-full" {
-		return fmt.Errorf("production DATABASE_URL must use sslmode=verify-full")
+
+	switch parsed.Query().Get("sslmode") {
+	case "verify-full", "verify-ca":
+		return nil
+	}
+	for _, host := range urlHosts(parsed) {
+		if !isLocalHost(host) {
+			return fmt.Errorf("production DATABASE_URL must use sslmode=verify-full or verify-ca, " +
+				"unless it connects over loopback or a unix socket (for example the Cloud SQL Auth Proxy)")
+		}
 	}
 	return nil
+}
+
+// urlHosts returns every host the URL can connect to: the authority host and
+// any host= query parameter (how unix socket directories are given).
+func urlHosts(u *url.URL) []string {
+	var hosts []string
+	if host := u.Hostname(); host != "" {
+		hosts = append(hosts, host)
+	}
+	for _, host := range strings.Split(u.Query().Get("host"), ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+func isLocalHost(host string) bool {
+	if strings.HasPrefix(host, "/") || host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }

@@ -199,9 +199,9 @@ func TestUnsafeConfigRejection(t *testing.T) {
 			env: map[string]string{
 				"APP_ENV":      "production",
 				"DEPENDENCIES": "postgres",
-				"DATABASE_URL": "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable",
+				"DATABASE_URL": "postgres://testuser:testpassword@db.example.test:5432/demo-go-app?sslmode=disable",
 			},
-			want: "sslmode=verify-full",
+			want: "sslmode=verify-full or verify-ca",
 		},
 	}
 

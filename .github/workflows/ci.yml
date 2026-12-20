@@ -73,11 +73,11 @@ jobs:
           go install github.com/a-h/templ/cmd/templ@v0.3.1001
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Apply migrations
-        run: go run github.com/pressly/goose/v3/cmd/goose@v3.24.2 -dir internal/db/migrations postgres "$DATABASE_URL" up
+      - name: Apply migrations (the same binary the image ships)
+        run: go run ./cmd/migrate up
 
       - name: Model integration tests
-        run: go test -count=1 -tags=integration ./internal/models
+        run: go test -count=1 -tags=integration ./internal/models ./cmd/migrate
 
       - name: Postgres dependency conformance
         run: make build && CONFORMANCE_BINARY=bin/web CONFORMANCE_DATABASE_URL="$DATABASE_URL" go test -count=1 ./internal/conformance

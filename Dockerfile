@@ -32,7 +32,7 @@ ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false \
 	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
-	-o /out/web ./cmd/web
+	-o /out/ ./cmd/web ./cmd/migrate
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
 
@@ -52,6 +52,8 @@ LABEL org.opencontainers.image.title="demo-go-app" \
 
 # Templates and static assets are compiled into the binary.
 COPY --from=build-artifact /out/web /app/web
+# Applies the embedded migrations; the chart runs it as a pre-upgrade Job.
+COPY --from=build-artifact /out/migrate /app/migrate
 
 USER 10001:10001
 
