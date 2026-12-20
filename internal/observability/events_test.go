@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -46,5 +47,23 @@ func TestAuditEvent(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Fatalf("output %q does not contain %q", output, want)
 		}
+	}
+}
+
+func TestAppMetricsRegister(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	RegisterBuildInfo(reg, "1.2.3", "abc123")
+	RegisterReadiness(reg, func() bool { return true })
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	got := map[string]float64{}
+	for _, family := range families {
+		got[family.GetName()] = family.GetMetric()[0].GetGauge().GetValue()
+	}
+	if got["app_build_info"] != 1 || got["app_ready"] != 1 {
+		t.Fatalf("metrics = %v; want app_build_info 1 and app_ready 1", got)
 	}
 }

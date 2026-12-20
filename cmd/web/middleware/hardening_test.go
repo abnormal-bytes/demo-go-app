@@ -1,10 +1,16 @@
 package middleware
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/abnormal-bytes/demo-go-app/internal/config"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestRequestIDRejectsUnsafeUpstreamValues(t *testing.T) {
@@ -71,5 +77,44 @@ func TestResolveRouteSurvivesRequestCloning(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
 	if label != "unmatched" {
 		t.Fatalf("label = %q; want unmatched", label)
+	}
+}
+
+func TestLogRequestIncludesTraceIDsWhenTraced(t *testing.T) {
+	recorder := installRecorder(t)
+	_ = recorder
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	handler := TraceRequests("svc")(LogRequest(logger, &config.Config{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if !strings.Contains(logs.String(), "trace_id=") || !strings.Contains(logs.String(), "span_id=") {
+		t.Fatalf("log line %q is missing trace_id/span_id", logs.String())
+	}
+}
+
+func TestLogRequestOmitsTraceIDsWhenUntraced(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	LogRequest(logger, &config.Config{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if strings.Contains(logs.String(), "trace_id=") {
+		t.Fatalf("log line %q has trace_id without tracing", logs.String())
+	}
+}
+
+func TestObserveHTTPRecordsResponseSize(t *testing.T) {
+	metrics := NewHTTPMetrics(prometheus.NewRegistry())
+	handler := ObserveHTTP(metrics)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("12345"))
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Pattern = "GET /"
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	if got := testutil.CollectAndCount(metrics.responseSize); got != 1 {
+		t.Fatalf("responseSize series = %d; want 1", got)
 	}
 }

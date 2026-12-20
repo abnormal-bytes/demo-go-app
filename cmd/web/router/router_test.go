@@ -252,6 +252,31 @@ func TestMetricsUseMatchedRoutePattern(t *testing.T) {
 	}
 }
 
+func TestMetaPlaneTrafficIsNotCountedInAppRequestMetrics(t *testing.T) {
+	d := testDeps()
+	meta := MetaMux(d)
+	for range 3 {
+		get(meta, "/healthz")
+	}
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != "http_requests_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "route" && strings.Contains(label.GetValue(), "healthz") {
+					t.Fatalf("meta route %q is recorded in http_requests_total", label.GetValue())
+				}
+			}
+		}
+	}
+}
+
 func TestChainFirstMiddlewareIsOutermost(t *testing.T) {
 	var order []string
 	mark := func(name string) func(http.Handler) http.Handler {

@@ -17,7 +17,7 @@ Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a
 - **Opt-in dependencies.** `DEPENDENCIES=postgres,redis` makes `/readyz` wait for each one and exports `dependency_up`. Adding a new kind is three steps in one obvious place: [docs/dependencies.md](docs/dependencies.md).
 - **templ + htmx UI, switchable.** Server-rendered pages with htmx fragments, embedded in the binary. `UI_ENABLED=false` makes it an API-only service.
 - **Safe HTTP defaults.** Security headers and a strict CSP, body and time limits, panic recovery, request IDs, strict JSON handling with a standard error envelope, trusted-proxy client IP.
-- **Observability.** JSON `slog` logs, Prometheus metrics by route pattern, W3C trace-context propagation.
+- **Observability.** JSON `slog` logs with request and trace IDs, Prometheus metrics by route pattern (requests, latency, sizes, panics, readiness, build info, dependency health), and OpenTelemetry tracing you switch on with `OTEL_TRACES_EXPORTER`: [docs/observability.md](docs/observability.md).
 - **Kubernetes.** A hardened image (numeric non-root UID, read-only filesystem friendly) and a Helm chart with probes, graceful drain, PDB, NetworkPolicy, HPA, Ingress and ServiceMonitor: [docs/kubernetes.md](docs/kubernetes.md).
 - **Quality gates.** `make verify` (format, generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec with pinned versions), black-box conformance tests, and GitHub Actions CI.
 - **Opt-in extras.** Cookie sessions, CSRF, Argon2id passwords and in-memory rate limiters in `internal/auth` and `internal/api`. They are not wired by default.
@@ -40,6 +40,7 @@ Everything comes from environment variables, and invalid values stop startup.
 | `META_UI` | on in development/test | Mount the `/status` page. |
 | `TRUSTED_PROXY_CIDRS` | unset | Proxies allowed to set `X-Forwarded-For`. |
 | `LOG_FORMAT` / `LOG_LEVEL` | `text` in development, else `json` / `info` | Logging. |
+| `OTEL_TRACES_EXPORTER` | `none` | Tracing: `none`, `console`, `otlp`. Sampling and the collector use the standard `OTEL_*` variables. |
 | `APP_DEBUG` | `false` | Extra request detail; sensitive values redacted outside development/test. |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Time to stay up but unready on SIGTERM so load balancers drain (chart sets 5s). |
 | `SHUTDOWN_TIMEOUT` | `10s` | Time allowed to finish in-flight requests. |
@@ -51,7 +52,7 @@ Everything comes from environment variables, and invalid values stop startup.
 
 ```sh
 make help                # everything
-make run                 # run locally
+make run                 # run locally (TRACES=console to see spans)
 make test                # unit tests
 make test-integration    # model tests against dev Postgres
 make conformance         # black-box tests of the built binary (no database needed)
@@ -65,6 +66,7 @@ make chart-lint          # lint and render the Helm chart
 
 - [Conventions](docs/conventions.md): layout, dependency injection, middleware order, UI, tests, and the checklist for starting a new service
 - [Dependencies](docs/dependencies.md): declaring and adding postgres, redis, rabbitmq, ...
+- [Observability](docs/observability.md): logs, metrics and their queries, tracing on/off
 - [Kubernetes](docs/kubernetes.md): the Helm chart, probes, shutdown
 - [Security](docs/security.md): defaults, secrets, sessions, threat model
 - [Database](docs/database.md): migrations and models

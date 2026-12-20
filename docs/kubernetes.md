@@ -33,9 +33,9 @@ On SIGTERM the service:
 1. flips `/readyz` to 503,
 2. waits `SHUTDOWN_DRAIN_DELAY` (chart default 5s) so the endpoint is removed from Services and load balancers while it still serves,
 3. stops accepting connections and drains in-flight requests for up to `SHUTDOWN_TIMEOUT` (10s),
-4. closes dependencies.
+4. closes dependencies and flushes buffered trace spans (at most 3s if the collector is unreachable).
 
-`terminationGracePeriodSeconds` (30s) must exceed drain + timeout. If you raise either, raise it.
+`terminationGracePeriodSeconds` (30s) must exceed drain + timeout + 3s. If you raise any of them, raise it.
 
 ## Things to know
 

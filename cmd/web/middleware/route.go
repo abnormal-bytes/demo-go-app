@@ -26,13 +26,18 @@ func ResolveRoute(resolver RouteResolver) func(http.Handler) http.Handler {
 	}
 }
 
-// routeLabel is a bounded-cardinality label for the request's route.
-func routeLabel(r *http.Request) string {
+// routePattern returns the mux pattern serving the request, or "" if none matched.
+func routePattern(r *http.Request) string {
 	if pattern, _ := r.Context().Value(routePatternKey{}).(string); pattern != "" {
 		return pattern
 	}
-	if r.Pattern != "" {
-		return r.Pattern
+	return r.Pattern
+}
+
+// routeLabel is a bounded-cardinality label for the request's route.
+func routeLabel(r *http.Request) string {
+	if pattern := routePattern(r); pattern != "" {
+		return pattern
 	}
 	return "unmatched"
 }

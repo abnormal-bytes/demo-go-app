@@ -91,10 +91,11 @@ func MetaMux(d Deps) http.Handler {
 		mux.Handle("GET /static/", ui.StaticHandler())
 	}
 
+	// Request metrics are deliberately not recorded here: probe and scrape
+	// traffic would dominate http_requests_total for the real app.
 	return chain(mux,
 		m.ResolveRoute(mux),
 		m.TraceRequests(cfg.Meta.TraceName),
-		m.ObserveHTTP(m.DefaultHTTPMetrics),
 		m.CommonHeaders(cfg.Env),
 		m.RecoverPanic(d.Logger),
 	)

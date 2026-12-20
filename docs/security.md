@@ -46,5 +46,5 @@ Assets: user traffic, credentials and tokens, logs/metrics/traces, database cont
 
 - No identity-provider integration.
 - No image publishing, signing, SBOM or provenance: add them where your registry lives.
-- No trace exporter, no egress NetworkPolicy.
+- No egress NetworkPolicy.
 - `/healthz` and `/readyz` are unauthenticated by design.

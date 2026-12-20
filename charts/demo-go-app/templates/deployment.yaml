@@ -72,6 +72,10 @@ spec:
               value: {{ .Values.config.logLevel | quote }}
             - name: LOG_FORMAT
               value: {{ .Values.config.logFormat | quote }}
+            - name: OTEL_TRACES_EXPORTER
+              value: {{ .Values.config.tracing.exporter | quote }}
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ .Values.config.tracing.sampleRatio | quote }}
             - name: DEPENDENCIES
               value: {{ join "," .Values.config.dependencies | quote }}
             - name: SHUTDOWN_DRAIN_DELAY

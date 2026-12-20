@@ -65,6 +65,17 @@ type LogConfig struct {
 	Format string // "json" or "text"
 }
 
+// TracingConfig follows the standard OpenTelemetry environment variables.
+type TracingConfig struct {
+	// Exporter is "none" (default, tracing off), "console" (spans printed to
+	// stderr, for local development) or "otlp" (OTLP/HTTP to a collector,
+	// configured with the standard OTEL_EXPORTER_OTLP_* variables).
+	Exporter string
+	// SampleRatio is the fraction of new traces recorded, 0 to 1. Incoming
+	// requests that already carry a sampling decision keep it.
+	SampleRatio float64
+}
+
 type Config struct {
 	Env         Environment
 	Debug       bool
@@ -75,6 +86,7 @@ type Config struct {
 	UIEnabled         bool
 	Meta              MetaServerConfig
 	Log               LogConfig
+	Tracing           TracingConfig
 	TrustedProxyCIDRs []netip.Prefix `json:"-"`
 	// Dependencies lists the external systems this service needs (postgres,
 	// redis, ...). Readiness waits for every one of them. Empty means the
@@ -183,6 +195,10 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		return nil, err
 	}
 
+	if cfg.Tracing, err = parseTracingConfig(env); err != nil {
+		return nil, err
+	}
+
 	if cfg.ShutdownDrainDelay, err = env.Duration("SHUTDOWN_DRAIN_DELAY", 0, true); err != nil {
 		return nil, err
 	}
@@ -221,6 +237,28 @@ func parseLogConfig(env envx.Lookup, appEnv Environment) (LogConfig, error) {
 		if err := cfg.Level.UnmarshalText([]byte(value)); err != nil {
 			return cfg, fmt.Errorf("LOG_LEVEL must be one of debug, info, warn, error: %w", err)
 		}
+	}
+	return cfg, nil
+}
+
+func parseTracingConfig(env envx.Lookup) (TracingConfig, error) {
+	cfg := TracingConfig{Exporter: "none"}
+	if disabled, err := env.Bool("OTEL_SDK_DISABLED", false); err != nil {
+		return cfg, err
+	} else if !disabled {
+		if value, ok := env.String("OTEL_TRACES_EXPORTER"); ok {
+			cfg.Exporter = strings.ToLower(value)
+		}
+	}
+	switch cfg.Exporter {
+	case "none", "console", "otlp":
+	default:
+		return cfg, fmt.Errorf("OTEL_TRACES_EXPORTER must be one of none, console, otlp")
+	}
+
+	var err error
+	if cfg.SampleRatio, err = env.Float("OTEL_TRACES_SAMPLER_ARG", 1, 0, 1); err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }

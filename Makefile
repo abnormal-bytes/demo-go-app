@@ -23,6 +23,8 @@ MIGRATIONS_DIR ?= ./internal/db/migrations
 # make run DEPENDENCIES=postgres starts the dev database and enables the postgres
 # dependency. With no DEPENDENCIES the service runs on its own.
 DEPENDENCIES ?=
+# make run TRACES=console prints spans to stderr; TRACES=otlp sends them to OTEL_EXPORTER_OTLP_ENDPOINT.
+TRACES ?=
 ifneq ($(findstring postgres,$(DEPENDENCIES)),)
 RUN_PREREQS := compose-up migrate-up
 endif
@@ -44,6 +46,7 @@ help:
 	@echo "Available targets:"
 	@echo "  make run                      Run the service on its own (no dependencies)"
 	@echo "  make run DEPENDENCIES=postgres  Start dev Postgres, migrate, and run with it"
+	@echo "  make run TRACES=console       Run with spans printed to stderr (or TRACES=otlp)"
 	@echo "  make build                    Build the web binary"
 	@echo "  make generate                 Generate Go code from templ components"
 	@echo "  make test                     Run all Go tests"
@@ -79,7 +82,7 @@ build: templ
 	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BINARY) $(CMD_PATH)
 
 run: templ $(RUN_PREREQS)
-	GOCACHE=$(GOCACHE) PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
+	GOCACHE=$(GOCACHE) PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" OTEL_TRACES_EXPORTER="$(TRACES)" DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
 
 test: templ
 	GOCACHE=$(GOCACHE) go test ./...

@@ -11,6 +11,7 @@ import (
 type HTTPMetrics struct {
 	requestsTotal   *prometheus.CounterVec
 	requestDuration *prometheus.HistogramVec
+	responseSize    *prometheus.HistogramVec
 	requestsActive  prometheus.Gauge
 	panicsTotal     *prometheus.CounterVec
 }
@@ -28,6 +29,11 @@ func NewHTTPMetrics(reg prometheus.Registerer) *HTTPMetrics {
 			Help:    "HTTP request latency by route and response status.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"method", "route", "status"}),
+		responseSize: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "http_response_size_bytes",
+			Help:    "HTTP response body size by route.",
+			Buckets: prometheus.ExponentialBuckets(100, 10, 6), // 100 B .. 10 MB
+		}, []string{"method", "route"}),
 		requestsActive: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "http_requests_in_flight",
 			Help: "Current number of in-flight HTTP requests.",
@@ -42,6 +48,7 @@ func NewHTTPMetrics(reg prometheus.Registerer) *HTTPMetrics {
 		reg.MustRegister(
 			metrics.requestsTotal,
 			metrics.requestDuration,
+			metrics.responseSize,
 			metrics.requestsActive,
 			metrics.panicsTotal,
 		)
@@ -69,6 +76,7 @@ func ObserveHTTP(metrics *HTTPMetrics) func(http.Handler) http.Handler {
 			route := routeLabel(r)
 			metrics.requestsTotal.WithLabelValues(r.Method, route, status).Inc()
 			metrics.requestDuration.WithLabelValues(r.Method, route, status).Observe(time.Since(startedAt).Seconds())
+			metrics.responseSize.WithLabelValues(r.Method, route).Observe(float64(tracker.bytes))
 		})
 	}
 }

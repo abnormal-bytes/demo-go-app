@@ -72,9 +72,7 @@ if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
 
 ## Metrics, logs, traces
 
-- Metrics: `http_requests_total`, `http_request_duration_seconds`, `http_requests_in_flight`, `http_panics_total` (labels: method, route pattern, status) and `dependency_up{dependency}`. No service prefix; the scrape job identifies the service.
-- Logs: structured `slog` to stdout. JSON outside development, text in development (`LOG_FORMAT`, `LOG_LEVEL`). Every line carries `service` (`SERVICE_NAME`). Request logs record the route pattern, never the query string.
-- Traces: W3C `traceparent` is propagated. No exporter is configured; add one in `internal/observability/setup.go` when the platform has a collector.
+See [observability.md](observability.md): what the logs look like, every metric with example queries, and how to turn tracing on and off.
 
 ## UI (templ + htmx)
 

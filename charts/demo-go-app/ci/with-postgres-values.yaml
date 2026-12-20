@@ -3,8 +3,12 @@ config:
   dependencies: [postgres, redis]
   metaUI: true
   uiEnabled: false
+  tracing:
+    exporter: otlp
+    sampleRatio: 0.1
 env:
   DB_MAX_CONNS: "20"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability:4318"
 secretEnv:
   - {name: DATABASE_URL, secretName: demo-db, key: url}
   - {name: REDIS_URL, secretName: demo-redis, key: url}

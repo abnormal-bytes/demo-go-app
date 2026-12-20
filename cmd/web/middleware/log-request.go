@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var noisyPrefixes = []string{
@@ -61,6 +62,9 @@ func LogRequest(logger *slog.Logger, cfg *config.Config) func(http.Handler) http
 					"bytes", tracker.bytes,
 					"latency_ms", float64(time.Since(startedAt).Microseconds()) / 1000,
 					"request_id", requestID,
+				}
+				if spanCtx := trace.SpanContextFromContext(r.Context()); spanCtx.IsValid() {
+					attrs = append(attrs, "trace_id", spanCtx.TraceID().String(), "span_id", spanCtx.SpanID().String())
 				}
 				if cfg.Debug {
 					attrs = append(attrs,

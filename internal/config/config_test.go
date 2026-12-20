@@ -110,6 +110,33 @@ func TestLoadCustomTypedValues(t *testing.T) {
 	}
 }
 
+func TestLoadTracing(t *testing.T) {
+	cfg, err := Load(envLookup(nil))
+	if err != nil || cfg.Tracing.Exporter != "none" || cfg.Tracing.SampleRatio != 1 {
+		t.Fatalf("default tracing = %+v, %v; want exporter none, ratio 1", cfg.Tracing, err)
+	}
+
+	cfg, err = Load(envLookup(map[string]string{"OTEL_TRACES_EXPORTER": "OTLP", "OTEL_TRACES_SAMPLER_ARG": "0.25"}))
+	if err != nil || cfg.Tracing.Exporter != "otlp" || cfg.Tracing.SampleRatio != 0.25 {
+		t.Fatalf("tracing = %+v, %v", cfg.Tracing, err)
+	}
+
+	cfg, err = Load(envLookup(map[string]string{"OTEL_TRACES_EXPORTER": "otlp", "OTEL_SDK_DISABLED": "true"}))
+	if err != nil || cfg.Tracing.Exporter != "none" {
+		t.Fatalf("OTEL_SDK_DISABLED tracing = %+v, %v; want none", cfg.Tracing, err)
+	}
+
+	for name, env := range map[string]map[string]string{
+		"unknown exporter": {"OTEL_TRACES_EXPORTER": "jaeger"},
+		"ratio too high":   {"OTEL_TRACES_SAMPLER_ARG": "2"},
+		"ratio not number": {"OTEL_TRACES_SAMPLER_ARG": "lots"},
+	} {
+		if _, err := Load(envLookup(env)); err == nil {
+			t.Errorf("%s: Load() error = nil; want error", name)
+		}
+	}
+}
+
 func TestLoadDependencies(t *testing.T) {
 	tests := []struct {
 		name    string

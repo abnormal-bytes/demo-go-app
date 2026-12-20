@@ -20,6 +20,13 @@
         "logLevel": {"enum": ["debug", "info", "warn", "error"]},
         "uiEnabled": {"type": "boolean"},
         "metaUI": {"type": "boolean"},
+        "tracing": {
+          "type": "object",
+          "properties": {
+            "exporter": {"enum": ["none", "console", "otlp"]},
+            "sampleRatio": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
         "metaVersionMode": {"enum": ["redacted", "full", "off"]},
         "dependencies": {
           "type": "array",

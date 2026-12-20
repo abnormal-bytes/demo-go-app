@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/router"
@@ -16,6 +17,7 @@ import (
 	"github.com/abnormal-bytes/demo-go-app/internal/deps"
 	"github.com/abnormal-bytes/demo-go-app/internal/envx"
 	"github.com/abnormal-bytes/demo-go-app/internal/observability"
+	"github.com/abnormal-bytes/demo-go-app/internal/version"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -38,6 +40,25 @@ func realMain() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	shutdownTracing, err := observability.SetupTracing(ctx, observability.TracingOptions{
+		Exporter:    cfg.Tracing.Exporter,
+		SampleRatio: cfg.Tracing.SampleRatio,
+		ServiceName: cfg.ServiceName,
+		Version:     version.SemVer(),
+		Environment: string(cfg.Env),
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Flush buffered spans after the servers have drained.
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := shutdownTracing(flushCtx); err != nil {
+			logger.Warn("flushing traces failed", "error", err)
+		}
+	}()
+
 	registry, err := deps.Build(ctx, cfg.Dependencies, availableDependencies, deps.Env{
 		Lookup: envx.Lookup(os.LookupEnv),
 		AppEnv: string(cfg.Env),
@@ -48,10 +69,12 @@ func realMain() error {
 	}
 	defer registry.Close()
 	prometheus.MustRegister(registry)
+	observability.RegisterBuildInfo(prometheus.DefaultRegisterer, version.SemVer(), version.Commit)
 
 	logger.Info("starting",
 		"env", cfg.Env,
 		"dependencies", registry.Names(),
+		"tracing", cfg.Tracing.Exporter,
 		"ui_enabled", cfg.UIEnabled,
 		"meta_ui_enabled", cfg.Meta.UIEnabled,
 	)
@@ -64,6 +87,7 @@ func realMain() error {
 	//	}
 
 	readiness := systems.NewReadiness()
+	observability.RegisterReadiness(prometheus.DefaultRegisterer, readiness.IsReady)
 	d := router.Deps{
 		Config:       cfg,
 		Logger:       logger,

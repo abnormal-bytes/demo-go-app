@@ -25,6 +25,13 @@ config:
   metaUI: false # status page on the management server
   metaVersionMode: redacted # redacted | full | off
   trustedProxyCIDRs: "" # e.g. "10.0.0.0/8" when behind an ingress controller
+  # Distributed tracing, using the standard OpenTelemetry variables.
+  #   exporter: none (off) | console (spans on stderr, for debugging) | otlp
+  # For otlp, point it at a collector with env, for example:
+  #   env: {OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability:4318"}
+  tracing:
+    exporter: none
+    sampleRatio: 1.0 # fraction of new traces recorded (0-1); lower it for busy services
   # External systems the service needs. Readiness waits for every one of them.
   # Each name must be registered in cmd/web/dependencies.go.
   dependencies: []
@@ -94,7 +101,7 @@ strategy:
     maxSurge: 1
     maxUnavailable: 0
 
-# Must exceed config.shutdownDrainDelay + config.shutdownTimeout.
+# Must exceed config.shutdownDrainDelay + config.shutdownTimeout + 3s (trace flush).
 terminationGracePeriodSeconds: 30
 
 probes:

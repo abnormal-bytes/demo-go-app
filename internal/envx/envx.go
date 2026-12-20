@@ -62,3 +62,18 @@ func (l Lookup) Duration(key string, def time.Duration, allowZero bool) (time.Du
 	}
 	return parsed, nil
 }
+
+func (l Lookup) Float(key string, def, min, max float64) (float64, error) {
+	value, ok := l.String(key)
+	if !ok {
+		return def, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a number: %w", key, err)
+	}
+	if parsed < min || parsed > max {
+		return 0, fmt.Errorf("%s must be between %g and %g", key, min, max)
+	}
+	return parsed, nil
+}
