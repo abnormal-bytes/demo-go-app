@@ -69,4 +69,5 @@ make chart-lint          # lint and render the Helm chart
 - [Observability](docs/observability.md): logs, metrics and their queries, tracing on/off
 - [Kubernetes](docs/kubernetes.md): the Helm chart, probes, shutdown
 - [Security](docs/security.md): defaults, secrets, sessions, threat model
+- [Provisioning](docs/provisioning.md): what a service needs from infrastructure, with IAM-only (no passwords) Cloud SQL via `terraform/`, plus RDS, self-hosted and non-Postgres options
 - [Database](docs/database.md): connecting to Cloud SQL, roles, migrations, models

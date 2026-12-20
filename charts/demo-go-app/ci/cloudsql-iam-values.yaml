@@ -1,0 +1,28 @@
+# Cloud SQL with IAM database authentication: no passwords anywhere.
+# Matches the outputs of the terraform/ stack; see docs/provisioning.md.
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: billings-app@my-project.iam.gserviceaccount.com
+config:
+  dependencies: [postgres]
+env:
+  DATABASE_URL: postgres://billings-app%40my-project.iam@127.0.0.1:5432/billings?sslmode=disable
+sidecars:
+  - name: cloud-sql-proxy
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
+    args: ["--private-ip", "--auto-iam-authn", "--exit-zero-on-sigterm", "my-project:us-central1:shared-postgres"]
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: ["ALL"]}
+migrations:
+  enabled: true
+  serviceAccountName: billings-migrator
+  env:
+    MIGRATE_DATABASE_URL: postgres://billings-migrator%40my-project.iam@127.0.0.1:5432/billings?sslmode=disable
+  initContainers:
+    - name: cloud-sql-proxy
+      image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
+      restartPolicy: Always
+      args: ["--private-ip", "--auto-iam-authn", "--exit-zero-on-sigterm", "my-project:us-central1:shared-postgres"]

@@ -113,3 +113,17 @@ func TestProductionTLSPolicy(t *testing.T) {
 		t.Fatalf("staging should not enforce TLS policy: %v", err)
 	}
 }
+
+func TestParseConfigAcceptsPasswordlessIAMURL(t *testing.T) {
+	// The Cloud SQL Auth Proxy (--auto-iam-authn) supplies the token, so the URL
+	// carries no password. The user is a service-account name containing "@".
+	cfg, err := parseConfig(envFrom("production", map[string]string{
+		"DATABASE_URL": "postgres://billings-app%40my-project.iam@127.0.0.1:5432/billings?sslmode=disable",
+	}))
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+	if cfg.ConnConfig.User != "billings-app@my-project.iam" || cfg.ConnConfig.Password != "" {
+		t.Fatalf("user/password = %q/%q; want the IAM user and no password", cfg.ConnConfig.User, cfg.ConnConfig.Password)
+	}
+}

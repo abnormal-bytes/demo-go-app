@@ -42,7 +42,8 @@ spec:
         - name: migrate
           image: {{ include "app.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["/app/migrate", "up"]
+          command:
+            {{- toYaml .Values.migrations.command | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:

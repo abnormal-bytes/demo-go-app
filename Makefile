@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template
+.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template terraform-check
 
 APP_NAME := demo-go-app
 CMD_PATH := ./cmd/web
@@ -58,6 +58,7 @@ help:
 	@echo "  make db-seed-dev              Apply development seed data"
 	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
 	@echo "  make chart-lint               Lint and render the Helm chart"
+	@echo "  make terraform-check          Format-check and validate terraform/"
 
 fmt:
 	gofmt -w .
@@ -171,6 +172,13 @@ chart-lint:
 	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml
 	helm template $(APP_NAME) $(CHART_DIR) >/dev/null
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml >/dev/null
+	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml >/dev/null
 
 chart-template:
 	helm template $(APP_NAME) $(CHART_DIR)
+
+terraform-check:
+	terraform -chdir=terraform fmt -check -recursive
+	terraform -chdir=terraform init -backend=false -input=false >/dev/null
+	terraform -chdir=terraform validate

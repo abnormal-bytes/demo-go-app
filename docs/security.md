@@ -24,17 +24,25 @@ What the template does by default, and what it deliberately leaves to you. Repor
 
 ## Secrets
 
-Never commit them, bake them into images, put them in URLs, or log them. Source them from the runtime: Kubernetes Secrets (or an external secrets operator), CI secret store, or a local shell outside git. Document the owner and rotation path of every secret your service adds. Prefer short-lived credentials; rotate immediately after suspected exposure.
+Prefer not to have them: use identity (Workload Identity, IAM database authentication, federation) over stored credentials; see [provisioning.md](provisioning.md). Where a secret is unavoidable, never commit it, bake it into an image, put them in URLs, or log them. Source them from the runtime: Kubernetes Secrets (or an external secrets operator), CI secret store, or a local shell outside git. Document the owner and rotation path of every secret your service adds. Prefer short-lived credentials; rotate immediately after suspected exposure.
 
-## Sessions, passwords, CSRF (opt-in)
+## Sessions and authentication
 
-`internal/auth` is a reference implementation for cookie-backed browser sessions. It is **not wired into the router**; an API-only or token-authenticated service should ignore it. If you use it:
+**Where this lives.** In priority order:
+
+1. **At the edge, not in the app.** The best session is one you do not run. For internal and staff-facing services, put authentication in front (Google IAP, an OIDC proxy such as oauth2-proxy, or your mesh): the app verifies the signed identity token the proxy forwards (for IAP, the `x-goog-iap-jwt-assertion` JWT) and trusts nothing else. No passwords, no login page, no session store, nothing to rotate. Verify the signature and audience in a small middleware; do not trust an unsigned `X-User` header.
+2. **A server-side session in your own database, when the app needs its own browser session** (CSRF, per-user UI state, customer-facing logins). Use an opaque random session ID in the cookie and a row in a `sessions` table (this repo's default database is Postgres), so a session can be revoked and there is **no signing secret** to rotate. This is the target design. It is not implemented yet: add it behind a small `Store` interface in `internal/auth`.
+3. **The stateless signed cookie in `internal/auth` today.** Fine to start with for low-risk use, but it has the weaknesses below, including a long-lived `SESSION_SECRET`.
+
+Until two or three services share the same session code, keep it per service in `internal/auth`; then extract it into a shared Go module in your platform repo (a library versioned once, not 60 diverging copies). Extracting earlier freezes the design before you know what services actually need.
+
+**`internal/auth` as it stands** is a reference implementation for cookie-backed browser sessions. It is **not wired into the router**; an API-only or token-authenticated service should ignore it. If you use it:
 
 - `NewSessionManager` refuses an empty secret. Cookies are `HttpOnly`, `SameSite=Lax`, `Secure` outside development, signed (HMAC-SHA256) or optionally AES-GCM encrypted.
-- Sessions are **stateless**: logout clears the cookie but a stolen cookie stays valid until it expires (12h). If you need server-side revocation, add a session store.
+- Sessions are **stateless**: logout clears the cookie but a stolen cookie stays valid until it expires (12h). Revocation needs a server-side store.
+- `SESSION_SECRET` is a static key: it is the one long-lived secret this design adds. There is a single key, so rotating it signs everyone out (they get a fresh anonymous session, not an error). Another reason to prefer option 1 or 2.
 - Change the session (`Authenticate`, `Rotate`, `Destroy`) **before** writing the response body: the cookie is sent with the headers.
-- An unreadable cookie (rotated secret, tampering) is replaced with a fresh anonymous session, not an error.
-- `RequireCSRF` checks `X-CSRF-Token` or the `csrf_token` form field on unsafe methods. Argon2id password hashing helpers are provided (`auth.HashPassword`).
+- `RequireCSRF` checks `X-CSRF-Token` or the `csrf_token` form field on unsafe methods. Argon2id password helpers exist (`auth.HashPassword`), but prefer delegating login to your identity provider over storing passwords at all.
 - `auth.AttemptLimiter` and `api.RateLimiter` are in-memory and per-pod: fine for a single replica or as a first line, not a distributed rate limit.
 - Account lifecycle, MFA, recovery and authorization policy are yours.
 

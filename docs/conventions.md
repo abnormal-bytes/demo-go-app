@@ -24,6 +24,7 @@ internal/
   ui/                templ components (layouts, pages) and embedded static assets
   db/                embedded goose migrations (internal/db/migrations) and dev seed data
 charts/<service>/    Helm chart
+terraform/           this service's database, IAM identities and grants (the platform's Terraform lives elsewhere)
 ```
 
 ## Two servers

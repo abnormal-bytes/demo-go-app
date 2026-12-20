@@ -65,6 +65,8 @@ metaAuth:
 # the runtime credential the app uses.
 migrations:
   enabled: false
+  # Replace for a non-Postgres schema tool, e.g. ["/app/cql-migrate", "apply"].
+  command: ["/app/migrate", "up"]
   # Credentials for the migration role, for example:
   #   secretEnv:
   #     - {name: MIGRATE_DATABASE_URL, secretName: my-app-db-migrator, key: url}

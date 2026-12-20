@@ -6,39 +6,19 @@ Only relevant when `DEPENDENCIES` includes `postgres` (see [dependencies.md](dep
 
 ## What the service needs
 
-| | Runtime (the app) | Migrations (`cmd/migrate`) |
-| --- | --- | --- |
-| Variable | `DATABASE_URL` | `MIGRATE_DATABASE_URL`, falling back to `DATABASE_URL` |
-| Role | least privilege: SELECT/INSERT/UPDATE/DELETE on its tables | may change the schema; never given to the app |
-| Source | a Kubernetes Secret (for example synced from Secret Manager) | a separate Secret, mounted only into the migration Job |
+Two identities, one for migrations (`MIGRATE_DATABASE_URL`, may change the schema, used only by the migration Job) and one for runtime (`DATABASE_URL`, data access only), plus grants between them. [provisioning.md](provisioning.md) is the contract and covers who creates what, the Terraform in `terraform/`, and how it differs for Cloud SQL, RDS, self-hosted Postgres, and non-Postgres databases. The default is IAM authentication, so the URLs contain no password and there is nothing to rotate.
 
-Create the database and both roles outside this repo (Terraform, the console), and grant the runtime role access to what the migrations create (use `ALTER DEFAULT PRIVILEGES` for the migration role, or grant in a migration).
+## Connection policy
 
-## Connecting to Cloud SQL
+In `APP_ENV=production` a connection must be `sslmode=verify-full`, `sslmode=verify-ca`, or loopback / unix socket to a sidecar that encrypts the hop (the Cloud SQL Auth Proxy). `verify-ca` is accepted because managed databases generally present server certificates that do not name the instance IP, so `verify-full` fails there. Other environments are not restricted. Both the service and `migrate` apply the same rule.
 
-Three common patterns; all work with this template.
-
-**1. Cloud SQL Auth Proxy sidecar (the usual choice).** The proxy authenticates with Workload Identity, encrypts the connection, and listens on loopback:
+A passwordless URL for the Auth Proxy with IAM authentication looks like:
 
 ```
-DATABASE_URL=postgres://app:<password>@127.0.0.1:5432/mydb?sslmode=disable
+postgres://billings-app%40my-project.iam@127.0.0.1:5432/billings?sslmode=disable
 ```
 
-`sslmode=disable` is fine here and is **allowed in production** because the host is loopback (or a unix socket): the hop to Cloud SQL is encrypted by the proxy and the local hop never leaves the pod. Run the proxy with the chart's `sidecars` value (see `charts/demo-go-app/ci/with-postgres-values.yaml` for a complete example).
-
-**2. Private IP, direct.** Use `sslmode=verify-ca` with the instance's server CA mounted from a Secret (`extraVolumes` / `extraVolumeMounts`):
-
-```
-DATABASE_URL=postgres://app:<password>@10.1.2.3:5432/mydb?sslmode=verify-ca&sslrootcert=/etc/db/server-ca.pem
-```
-
-Cloud SQL's server certificates generally do not name the instance IP, which is why `verify-full` fails there and `verify-ca` is accepted.
-
-**3. Cloud SQL Go connector in-process** (also enables IAM database authentication). Not included; implement it as a variation of `internal/deps/postgres` (a different `pgxpool` dial function) and register it under its own name.
-
-In `APP_ENV=production` the connection must be `verify-full`, `verify-ca`, or loopback/unix socket; anything else stops startup. Other environments are not restricted.
-
-**Connection budget.** Total connections = pods x `DB_MAX_CONNS` (default 10). Keep that, plus the migration Job and your operators, under the instance's `max_connections`. With HPA, size by the maximum replica count, or put a pooler (PgBouncer, a managed pool) in front.
+**Connection budget.** Total connections = pods x `DB_MAX_CONNS` (default 10), plus the migration Job and operators, must stay under the instance's `max_connections`. With HPA, size by the maximum replica count, or put a pooler (PgBouncer, a managed pool) in front.
 
 ## Migrations
 
@@ -58,10 +38,10 @@ It tracks state in the `goose_db_version` table, creates nothing else outside yo
 ```yaml
 migrations:
   enabled: true
-  secretEnv:
-    - {name: MIGRATE_DATABASE_URL, secretName: my-app-db-migrator, key: url}
+  env: {MIGRATE_DATABASE_URL: "postgres://my-app-migrator%40proj.iam@127.0.0.1:5432/mydb?sslmode=disable"}  # no password with IAM auth
+  # (with a static password instead, use secretEnv from a Secret)
   # With the Auth Proxy, run it as a native sidecar (Kubernetes 1.29+) so the Job can finish:
-  initContainers: [...]   # see charts/demo-go-app/ci/with-postgres-values.yaml
+  initContainers: [...]   # see charts/demo-go-app/ci/cloudsql-iam-values.yaml
   serviceAccountName: my-app-migrator   # an existing Workload Identity service account
 ```
 
