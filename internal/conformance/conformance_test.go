@@ -169,33 +169,109 @@ func TestHTTPContract(t *testing.T) {
 func TestUnsafeConfigRejection(t *testing.T) {
 	binary := requireBinary(t)
 
-	t.Run("short production session secret", func(t *testing.T) {
-		output := runExpectingFailure(t, binary, map[string]string{
-			"APP_ENV":        "production",
-			"PORT":           "19080",
-			"META_HOST":      "127.0.0.1",
-			"META_PORT":      "19081",
-			"SESSION_SECRET": "short-secret",
-			"DATABASE_URL":   "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable",
-		})
-		if !strings.Contains(output, "SESSION_SECRET") {
-			t.Fatalf("output = %q; want SESSION_SECRET failure", output)
-		}
-	})
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "short production session secret",
+			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": "short-secret"},
+			want: "SESSION_SECRET",
+		},
+		{
+			name: "public meta host needs a token",
+			env:  map[string]string{"META_HOST": "0.0.0.0", "ALLOW_PUBLIC_META_HOST": "true"},
+			want: "META_AUTH_TOKEN",
+		},
+		{
+			name: "unknown dependency",
+			env:  map[string]string{"DEPENDENCIES": "postgress"},
+			want: `unknown dependency "postgress"`,
+		},
+		{
+			name: "postgres requires DATABASE_URL",
+			env:  map[string]string{"DEPENDENCIES": "postgres"},
+			want: "DATABASE_URL is required",
+		},
+		{
+			name: "production database must require verify-full",
+			env: map[string]string{
+				"APP_ENV":      "production",
+				"DEPENDENCIES": "postgres",
+				"DATABASE_URL": "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable",
+			},
+			want: "sslmode=verify-full",
+		},
+	}
 
-	t.Run("production database must require verify-full", func(t *testing.T) {
-		output := runExpectingFailure(t, binary, map[string]string{
-			"APP_ENV":        "production",
-			"PORT":           "19082",
-			"META_HOST":      "127.0.0.1",
-			"META_PORT":      "19083",
-			"SESSION_SECRET": "Th1s-Is-A-Longer-Production-Secret!",
-			"DATABASE_URL":   "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{"PORT": strconv.Itoa(reservePort(t)), "META_PORT": strconv.Itoa(reservePort(t))}
+			for key, value := range tt.env {
+				env[key] = value
+			}
+			if output := runExpectingFailure(t, binary, env); !strings.Contains(output, tt.want) {
+				t.Fatalf("output = %q; want to contain %q", output, tt.want)
+			}
 		})
-		if !strings.Contains(output, "must require TLS verification") {
-			t.Fatalf("output = %q; want production TLS validation failure", output)
-		}
+	}
+}
+
+// A service with a declared dependency that is down must stay alive (liveness
+// passes) but not ready, and must say why in dependency_up.
+func TestUnreachableDependencyKeepsServiceUnready(t *testing.T) {
+	service := startManagedService(t, serviceOptions{
+		env: map[string]string{
+			"DEPENDENCIES": "postgres",
+			"DATABASE_URL": "postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable",
+		},
+		skipReadyWait: true,
 	})
+	t.Cleanup(func() { stopService(t, service) })
+
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	healthz := mustRequest(t, client, http.MethodGet, service.metaURL+"/healthz", nil, nil)
+	defer healthz.Body.Close()
+	if healthz.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d; want %d", healthz.StatusCode, http.StatusOK)
+	}
+
+	readyz := mustRequest(t, client, http.MethodGet, service.metaURL+"/readyz", nil, nil)
+	defer readyz.Body.Close()
+	if readyz.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d; want %d", readyz.StatusCode, http.StatusServiceUnavailable)
+	}
+
+	metrics := mustRequest(t, client, http.MethodGet, service.metaURL+"/metrics", nil, nil)
+	defer metrics.Body.Close()
+	body, _ := io.ReadAll(metrics.Body)
+	if !bytes.Contains(body, []byte(`dependency_up{dependency="postgres"} 0`)) {
+		t.Fatalf("metrics missing dependency_up 0 for postgres")
+	}
+}
+
+// Runs only when CONFORMANCE_DATABASE_URL points at a migrated Postgres.
+func TestPostgresDependencyBecomesReady(t *testing.T) {
+	databaseURL := os.Getenv("CONFORMANCE_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set CONFORMANCE_DATABASE_URL to run the postgres dependency conformance test")
+	}
+
+	service := startManagedService(t, serviceOptions{env: map[string]string{
+		"DEPENDENCIES": "postgres",
+		"DATABASE_URL": databaseURL,
+	}})
+	t.Cleanup(func() { stopService(t, service) })
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	metrics := mustRequest(t, client, http.MethodGet, service.metaURL+"/metrics", nil, nil)
+	defer metrics.Body.Close()
+	body, _ := io.ReadAll(metrics.Body)
+	if !bytes.Contains(body, []byte(`dependency_up{dependency="postgres"} 1`)) {
+		t.Fatalf("metrics missing dependency_up 1 for postgres")
+	}
 }
 
 func TestGracefulShutdown(t *testing.T) {
@@ -221,9 +297,19 @@ func startServiceIfConfigured(t *testing.T) *serviceProcess {
 	return startManagedService(t)
 }
 
-func startManagedService(t *testing.T) *serviceProcess {
+type serviceOptions struct {
+	env map[string]string
+	// skipReadyWait is for services that are expected to stay unready.
+	skipReadyWait bool
+}
+
+func startManagedService(t *testing.T, opts ...serviceOptions) *serviceProcess {
 	t.Helper()
 	binary := requireBinary(t)
+	var opt serviceOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 
 	appPort := reservePort(t)
 	metaPort := reservePort(t)
@@ -233,12 +319,16 @@ func startManagedService(t *testing.T) *serviceProcess {
 	cmd := exec.Command(binary)
 	cmd.Dir = projectRoot(t)
 	cmd.Env = append(os.Environ(),
+		"DEPENDENCIES=",
+		"DATABASE_URL=",
 		"APP_ENV=development",
 		"PORT="+strconv.Itoa(appPort),
 		"META_HOST=127.0.0.1",
 		"META_PORT="+strconv.Itoa(metaPort),
-		"DATABASE_URL="+conformanceDatabaseURL(),
 	)
+	for key, value := range opt.env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
 
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -248,7 +338,11 @@ func startManagedService(t *testing.T) *serviceProcess {
 		t.Fatalf("start service: %v", err)
 	}
 
-	waitForReady(t, cmd, appURL+"/", metaURL+"/readyz", &output)
+	if opt.skipReadyWait {
+		waitForListening(t, cmd, metaURL+"/healthz", &output)
+	} else {
+		waitForReady(t, cmd, appURL+"/", metaURL+"/readyz", &output)
+	}
 
 	return &serviceProcess{
 		cmd:     cmd,
@@ -288,7 +382,7 @@ func runExpectingFailure(t *testing.T, binary string, overrides map[string]strin
 
 	cmd := exec.Command(binary)
 	cmd.Dir = projectRoot(t)
-	cmd.Env = append(os.Environ(), "META_HOST=127.0.0.1")
+	cmd.Env = append(os.Environ(), "META_HOST=127.0.0.1", "DEPENDENCIES=", "DATABASE_URL=")
 	for key, value := range overrides {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -327,11 +421,20 @@ func requireBinary(t *testing.T) string {
 	return binary
 }
 
-func conformanceDatabaseURL() string {
-	if value := os.Getenv("CONFORMANCE_DATABASE_URL"); value != "" {
-		return value
+func waitForListening(t *testing.T, cmd *exec.Cmd, url string, output *bytes.Buffer) {
+	t.Helper()
+	deadline := time.Now().Add(pollTimeout)
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	for time.Now().Before(deadline) {
+		if resp, err := client.Get(url); err == nil {
+			resp.Body.Close()
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return "postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable"
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	t.Fatalf("service did not start listening: %s", output.String())
 }
 
 func waitForReady(t *testing.T, cmd *exec.Cmd, appURL, readyURL string, output *bytes.Buffer) {

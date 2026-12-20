@@ -3,5 +3,25 @@ package pages
 templ HomePage() {
 	<span class="eyebrow">Demo Go App</span>
 	<h1>Service template is running.</h1>
-	<p>The application and management servers are available, with database-backed defaults ready for service-specific development.</p>
+	<p>The app and management servers are up. This page is rendered with templ and enhanced with htmx; set UI_ENABLED=false for an API-only service.</p>
+	<label for="name" class="muted">Try an htmx fragment:</label>
+	<input
+		id="name"
+		name="name"
+		type="text"
+		placeholder="your name"
+		autocomplete="off"
+		hx-get="/ui/greeting"
+		hx-trigger="keyup changed delay:300ms"
+		hx-target="#greeting"
+	/>
+	<p id="greeting" class="muted" aria-live="polite"></p>
+}
+
+templ Greeting(name string) {
+	if name == "" {
+		<span>Type a name above.</span>
+	} else {
+		<span>Hello, { name }!</span>
+	}
 }

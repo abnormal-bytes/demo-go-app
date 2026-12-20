@@ -1,6 +1,8 @@
+// Package router assembles the app and meta muxes and their middleware chains.
 package router
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -9,71 +11,100 @@ import (
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	m "github.com/abnormal-bytes/demo-go-app/cmd/web/middleware"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
+	"github.com/abnormal-bytes/demo-go-app/internal/deps"
+	"github.com/abnormal-bytes/demo-go-app/internal/ui"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func MuxRouter(cfg *config.Config) http.Handler {
-	return AppMux(cfg)
+// Deps is what the muxes need from the composition root (cmd/web/main.go).
+// Config is read-only data; everything else is a live resource built in main.
+// Handler packages receive only the pieces they use, never this whole struct.
+type Deps struct {
+	Config       *config.Config
+	Logger       *slog.Logger
+	Readiness    *systems.Readiness
+	Dependencies *deps.Registry
 }
 
-func AppMux(cfg *config.Config) http.Handler {
+// AppMux serves the public application.
+func AppMux(d Deps) http.Handler {
+	cfg := d.Config
 	mux := http.NewServeMux()
 
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	// Site Page Handlers
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	pageHandlers := pages.New(cfg)
+	// Routes. Add service handlers here.
 	referenceHandlers := referenceapi.New()
-	mux.HandleFunc("GET /{$}", pageHandlers.Home)
 	mux.Handle("POST /api/reference/echo", m.RequireJSONContentType()(http.HandlerFunc(referenceHandlers.Echo)))
 	mux.HandleFunc("/api/", m.APINotFound)
 
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	// Static File Server
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	fs := http.FileServer(http.Dir("./internal/ui/static/"))
-	mux.Handle(
-		"GET /static/",
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-			http.StripPrefix("/static", fs).ServeHTTP(w, r)
-		}),
-	)
+	// Optional htmx/templ UI. Remove this block, or set UI_ENABLED=false, for an
+	// API-only service.
+	if cfg.UIEnabled {
+		pageHandlers := pages.New()
+		mux.HandleFunc("GET /{$}", pageHandlers.Home)
+		mux.HandleFunc("GET /ui/greeting", pageHandlers.Greeting)
+		mux.Handle("GET /static/", ui.StaticHandler())
+	}
 
+	return appChain(d, mux)
+}
+
+// appChain is split out so tests can run the real middleware order around
+// routes that AppMux does not define (for example one that panics).
+func appChain(d Deps, mux *http.ServeMux) http.Handler {
+	cfg := d.Config
 	return chain(mux,
-		m.CommonHeaders(cfg.Env),
-		m.LimitRequestBody(1<<20),
-		m.RouteTimeout(5*time.Second),
-		m.LogRequest(cfg.Logger, cfg),
-		m.RequestID(),
-		m.RecoverPanic(cfg.Logger),
-		m.ObserveHTTP(m.DefaultHTTPMetrics),
+		m.ResolveRoute(mux),
 		m.TraceRequests(cfg.Web.TraceName),
+		m.ObserveHTTP(m.DefaultHTTPMetrics),
+		m.RequestID(),
+		m.LogRequest(d.Logger, cfg),
+		m.CommonHeaders(cfg.Env),
+		m.RecoverPanic(d.Logger),
+		m.RouteTimeout(5*time.Second),
+		m.LimitRequestBody(1<<20),
 	)
 }
 
-func MetaMux(cfg *config.Config) http.Handler {
+// MetaMux serves the management plane: probes, metrics, version and the
+// optional status page. Readiness and liveness are open by design (they reveal
+// only up/down); everything else requires META_AUTH_TOKEN when it is set.
+func MetaMux(d Deps) http.Handler {
+	cfg := d.Config
 	mux := http.NewServeMux()
 
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	// Meta Handlers
-	// = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = = =
-	sysHandlers := systems.New(cfg)
-	mux.HandleFunc("GET /healthz", sysHandlers.Healthz)
-	mux.Handle("GET /readyz", m.RequireBearerToken(cfg.Meta.AuthToken)(http.HandlerFunc(sysHandlers.Readyz)))
-	mux.Handle("GET /version", m.RequireBearerToken(cfg.Meta.AuthToken)(http.HandlerFunc(sysHandlers.Version)))
-	mux.Handle("GET /metrics", m.RequireBearerToken(cfg.Meta.AuthToken)(promhttp.Handler()))
+	sys := systems.New(systems.Options{
+		Logger:      d.Logger,
+		Readiness:   d.Readiness,
+		Checker:     d.Dependencies,
+		VersionMode: cfg.Meta.VersionMode,
+	})
+	protected := m.RequireBearerToken(cfg.Meta.AuthToken)
+
+	mux.HandleFunc("GET /healthz", sys.Healthz)
+	mux.HandleFunc("GET /readyz", sys.Readyz)
+	mux.Handle("GET /version", protected(http.HandlerFunc(sys.Version)))
+	mux.Handle("GET /metrics", protected(promhttp.Handler()))
+
+	if cfg.Meta.UIEnabled {
+		mux.Handle("GET /status", protected(http.HandlerFunc(sys.Status)))
+		mux.Handle("GET /status/dependencies", protected(http.HandlerFunc(sys.StatusTable)))
+		mux.Handle("GET /static/", ui.StaticHandler())
+	}
 
 	return chain(mux,
-		m.RecoverPanic(cfg.Logger),
-		m.ObserveHTTP(m.DefaultHTTPMetrics),
+		m.ResolveRoute(mux),
 		m.TraceRequests(cfg.Meta.TraceName),
+		m.ObserveHTTP(m.DefaultHTTPMetrics),
+		m.CommonHeaders(cfg.Env),
+		m.RecoverPanic(d.Logger),
 	)
 }
 
+// chain wraps h so that the first middleware listed is the outermost, i.e. the
+// order reads top to bottom in the order a request passes through them.
 func chain(h http.Handler, mws ...func(http.Handler) http.Handler) http.Handler {
-	for _, mw := range mws {
-		h = mw(h)
+	for i := len(mws) - 1; i >= 0; i-- {
+		h = mws[i](h)
 	}
 	return h
 }

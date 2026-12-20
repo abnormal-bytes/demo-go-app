@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,48 +11,39 @@ type ClientIPPolicy struct {
 	TrustedProxies []netip.Prefix
 }
 
-func ParseTrustedProxyCIDRs(values string) ([]netip.Prefix, error) {
-	if strings.TrimSpace(values) == "" {
-		return nil, nil
-	}
-
-	parts := strings.Split(values, ",")
-	prefixes := make([]netip.Prefix, 0, len(parts))
-	for _, part := range parts {
-		prefix, err := netip.ParsePrefix(strings.TrimSpace(part))
-		if err != nil {
-			return nil, fmt.Errorf("parse trusted proxy cidr %q: %w", part, err)
-		}
-		prefixes = append(prefixes, prefix)
-	}
-	return prefixes, nil
-}
-
+// ClientIP returns the originating client address. X-Forwarded-For is only
+// consulted when the direct peer is a trusted proxy, and it is read right to
+// left: each hop appends the address it saw, so the left-most entries are
+// attacker-controlled and only the entries added by our own proxies can be trusted.
 func (p ClientIPPolicy) ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 
-	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	peer, err := netip.ParseAddr(strings.TrimSpace(host))
 	if err != nil {
 		return strings.TrimSpace(host)
 	}
-	if !p.isTrustedProxy(addr) {
-		return addr.String()
+	if !p.isTrustedProxy(peer) {
+		return peer.String()
 	}
 
-	forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	for _, candidate := range forwarded {
-		ip := strings.TrimSpace(candidate)
-		if ip == "" {
-			continue
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(header, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			// A malformed hop means we cannot vouch for anything left of it.
+			return peer.String()
 		}
-		if parsed, err := netip.ParseAddr(ip); err == nil {
-			return parsed.String()
+		if !p.isTrustedProxy(hop) {
+			return hop.String()
 		}
 	}
-	return addr.String()
+	return peer.String()
 }
 
 func (p ClientIPPolicy) isTrustedProxy(addr netip.Addr) bool {

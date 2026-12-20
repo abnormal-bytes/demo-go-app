@@ -1,20 +1,24 @@
+// Package config parses and validates the service's environment configuration.
+//
+// Config is plain data: it never opens connections, builds loggers or holds
+// handles to anything live. Resources are created in cmd/web/main.go (the
+// composition root) and handed to the code that needs them. Settings that belong
+// to a single dependency (for example DATABASE_URL) are owned by that
+// dependency's package under internal/deps, not here.
 package config
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
-	"net/url"
-	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/abnormal-bytes/demo-go-app/internal/models"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/abnormal-bytes/demo-go-app/internal/envx"
 )
 
 type Environment string
@@ -25,11 +29,14 @@ const (
 	EnvironmentStaging     Environment = "staging"
 	EnvironmentProduction  Environment = "production"
 
+	DefaultServiceName = "demo-go-app"
+
 	defaultSessionSecret = "dev-secret"
 	minSessionSecretLen  = 32
+	minMetaAuthTokenLen  = 16
 )
 
-var defaultDatabaseURL = devDatabaseURL()
+var dependencyNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
 type ServerConfig struct {
 	Name         string
@@ -50,9 +57,37 @@ type MetaServerConfig struct {
 	AllowPublicHost bool
 	AuthToken       string `json:"-"`
 	VersionMode     string
+	UIEnabled       bool
 }
 
-func defaultServerConfig(name, host string, port int, traceName string) ServerConfig {
+type LogConfig struct {
+	Level  slog.Level
+	Format string // "json" or "text"
+}
+
+type Config struct {
+	Env         Environment
+	Debug       bool
+	ServiceName string
+	Web         ServerConfig
+	// UIEnabled mounts the templ/htmx pages and static assets on the app server.
+	// Turn it off for API-only services.
+	UIEnabled         bool
+	Meta              MetaServerConfig
+	Log               LogConfig
+	TrustedProxyCIDRs []netip.Prefix `json:"-"`
+	// Dependencies lists the external systems this service needs (postgres,
+	// redis, ...). Readiness waits for every one of them. Empty means the
+	// service has none and is ready as soon as it is listening.
+	Dependencies []string
+	// SessionSecret is only needed by services that use internal/auth sessions.
+	SessionSecret string `json:"-"`
+
+	ShutdownDrainDelay time.Duration
+	ShutdownTimeout    time.Duration
+}
+
+func newServerConfig(name, host string, port int, traceName string) ServerConfig {
 	return ServerConfig{
 		Name:         name,
 		Host:         host,
@@ -64,196 +99,95 @@ func defaultServerConfig(name, host string, port int, traceName string) ServerCo
 	}
 }
 
-func defaultWebServerConfig() ServerConfig {
-	return defaultServerConfig("web", "", 8080, "demo-go-app-app")
-}
+// Load reads configuration from lookup (normally os.LookupEnv) and validates it.
+func Load(lookup func(string) (string, bool)) (*Config, error) {
+	env := envx.Lookup(lookup)
 
-func defaultMetaServerConfig() MetaServerConfig {
-	return MetaServerConfig{
-		ServerConfig:    defaultServerConfig("meta", "127.0.0.1", 8081, "demo-go-app-meta"),
-		VersionMode:     "redacted",
-		AllowPublicHost: false,
-	}
-}
-
-type Config struct {
-	Env                 Environment
-	Debug               bool
-	Web                 ServerConfig
-	Meta                MetaServerConfig
-	TrustedProxyCIDRs   []netip.Prefix `json:"-"`
-	DatabaseURL         string         `json:"-"`
-	SessionSecret       string         `json:"-"`
-	DBMaxConns          int32          `json:"-"`
-	DBMinConns          int32          `json:"-"`
-	DBMaxConnLifetime   time.Duration  `json:"-"`
-	DBMaxConnIdleTime   time.Duration  `json:"-"`
-	DBHealthCheckPeriod time.Duration  `json:"-"`
-	DBPool              *pgxpool.Pool  `json:"-"`
-	Logger              *slog.Logger   `json:"-"`
-	Models              models.Models  `json:"-"`
-}
-
-func Load() (*Config, error) {
-	cfg, err := ParseEnv(os.LookupEnv)
-	if err != nil {
-		return nil, err
-	}
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	cfg.Logger = logger
-
-	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
-	}
-	poolConfig.MaxConns = cfg.DBMaxConns
-	poolConfig.MinConns = cfg.DBMinConns
-	poolConfig.MaxConnLifetime = cfg.DBMaxConnLifetime
-	poolConfig.MaxConnIdleTime = cfg.DBMaxConnIdleTime
-	poolConfig.HealthCheckPeriod = cfg.DBHealthCheckPeriod
-
-	dbpool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
-	if err != nil {
-		return nil, fmt.Errorf("create database pool: %w", err)
-	}
-
-	models, err := models.NewModels(dbpool)
-	if err != nil {
-		dbpool.Close()
-		return nil, fmt.Errorf("create db models: %w", err)
-	}
-
-	cfg.DBPool = dbpool
-	cfg.Models = models
-
-	logger.Info("config loaded",
-		"env", cfg.Env,
-		"web_addr", cfg.Web.Addr(),
-		"meta_addr", cfg.Meta.Addr(),
-		"db_max_conns", cfg.DBMaxConns,
-		"db_min_conns", cfg.DBMinConns,
-	)
-	return cfg, nil
-}
-
-func ParseEnv(lookup func(string) (string, bool)) (*Config, error) {
-	envValue, ok := lookup("APP_ENV")
-	if !ok || strings.TrimSpace(envValue) == "" {
+	envValue, _ := env.String("APP_ENV")
+	if envValue == "" {
 		envValue = string(EnvironmentDevelopment)
 	}
-
-	env, err := parseEnvironment(envValue)
+	appEnv, err := parseEnvironment(envValue)
 	if err != nil {
 		return nil, err
+	}
+
+	serviceName := DefaultServiceName
+	if value, ok := env.String("SERVICE_NAME"); ok {
+		serviceName = value
 	}
 
 	cfg := &Config{
-		Env:                 env,
-		Web:                 defaultWebServerConfig(),
-		Meta:                defaultMetaServerConfig(),
-		DatabaseURL:         defaultDatabaseURL,
-		DBMaxConns:          10,
-		DBMinConns:          0,
-		DBMaxConnLifetime:   time.Hour,
-		DBMaxConnIdleTime:   30 * time.Minute,
-		DBHealthCheckPeriod: time.Minute,
+		Env:         appEnv,
+		ServiceName: serviceName,
+		Web:         newServerConfig("web", "", 8080, serviceName+"-app"),
+		Meta: MetaServerConfig{
+			ServerConfig: newServerConfig("meta", "127.0.0.1", 8081, serviceName+"-meta"),
+			VersionMode:  "redacted",
+		},
 	}
 
-	if value, ok := lookup("PORT"); ok && strings.TrimSpace(value) != "" {
-		cfg.Web.Port, err = parsePort("PORT", value)
-		if err != nil {
-			return nil, err
-		}
+	if cfg.Debug, err = env.Bool("APP_DEBUG", false); err != nil {
+		return nil, err
+	}
+	if cfg.Web.Port, err = env.Int("PORT", cfg.Web.Port, 1, 65535); err != nil {
+		return nil, err
+	}
+	if cfg.UIEnabled, err = env.Bool("UI_ENABLED", true); err != nil {
+		return nil, err
 	}
 
-	if value, ok := lookup("APP_DEBUG"); ok && strings.TrimSpace(value) != "" {
-		cfg.Debug, err = strconv.ParseBool(value)
-		if err != nil {
-			return nil, fmt.Errorf("APP_DEBUG must be a boolean: %w", err)
-		}
-	}
-
-	if value, ok := lookup("META_HOST"); ok && strings.TrimSpace(value) != "" {
-		if _, err = netip.ParseAddr(value); err != nil {
+	if value, ok := env.String("META_HOST"); ok {
+		if _, err := netip.ParseAddr(value); err != nil {
 			return nil, fmt.Errorf("META_HOST must be a valid IP address: %w", err)
 		}
-		cfg.Meta.Host = strings.TrimSpace(value)
+		cfg.Meta.Host = value
+	}
+	if cfg.Meta.Port, err = env.Int("META_PORT", cfg.Meta.Port, 1, 65535); err != nil {
+		return nil, err
+	}
+	if cfg.Meta.AllowPublicHost, err = env.Bool("ALLOW_PUBLIC_META_HOST", false); err != nil {
+		return nil, err
+	}
+	if value, ok := env.String("META_AUTH_TOKEN"); ok {
+		cfg.Meta.AuthToken = value
+	}
+	if value, ok := env.String("META_VERSION_MODE"); ok {
+		cfg.Meta.VersionMode = value
+	}
+	metaUIDefault := appEnv == EnvironmentDevelopment || appEnv == EnvironmentTest
+	if cfg.Meta.UIEnabled, err = env.Bool("META_UI", metaUIDefault); err != nil {
+		return nil, err
 	}
 
-	if value, ok := lookup("TRUSTED_PROXY_CIDRS"); ok && strings.TrimSpace(value) != "" {
-		cfg.TrustedProxyCIDRs, err = parseTrustedProxyCIDRs(value)
-		if err != nil {
+	if value, ok := env.String("TRUSTED_PROXY_CIDRS"); ok {
+		if cfg.TrustedProxyCIDRs, err = parseTrustedProxyCIDRs(value); err != nil {
 			return nil, fmt.Errorf("TRUSTED_PROXY_CIDRS: %w", err)
 		}
 	}
 
-	if value, ok := lookup("META_PORT"); ok && strings.TrimSpace(value) != "" {
-		cfg.Meta.Port, err = parsePort("META_PORT", value)
-		if err != nil {
+	if value, ok := env.String("DEPENDENCIES"); ok {
+		if cfg.Dependencies, err = parseDependencies(value); err != nil {
 			return nil, err
 		}
-	}
-
-	if value, ok := lookup("ALLOW_PUBLIC_META_HOST"); ok && strings.TrimSpace(value) != "" {
-		cfg.Meta.AllowPublicHost, err = strconv.ParseBool(value)
-		if err != nil {
-			return nil, fmt.Errorf("ALLOW_PUBLIC_META_HOST must be a boolean: %w", err)
-		}
-	}
-
-	if value, ok := lookup("META_AUTH_TOKEN"); ok && strings.TrimSpace(value) != "" {
-		cfg.Meta.AuthToken = strings.TrimSpace(value)
-	}
-
-	if value, ok := lookup("META_VERSION_MODE"); ok && strings.TrimSpace(value) != "" {
-		cfg.Meta.VersionMode = strings.TrimSpace(value)
-	}
-
-	if value, ok := lookup("DATABASE_URL"); ok && strings.TrimSpace(value) != "" {
-		cfg.DatabaseURL = value
 	}
 
 	if value, ok := lookup("SESSION_SECRET"); ok && value != "" {
 		cfg.SessionSecret = value
 	}
-	if cfg.Env == EnvironmentDevelopment && cfg.SessionSecret == "" {
+	if appEnv == EnvironmentDevelopment && cfg.SessionSecret == "" {
 		cfg.SessionSecret = defaultSessionSecret
 	}
 
-	if value, ok := lookup("DB_MAX_CONNS"); ok && strings.TrimSpace(value) != "" {
-		cfg.DBMaxConns, err = parseInt32("DB_MAX_CONNS", value, 1, 1_000)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if value, ok := lookup("DB_MIN_CONNS"); ok && strings.TrimSpace(value) != "" {
-		cfg.DBMinConns, err = parseInt32("DB_MIN_CONNS", value, 0, 1_000)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if cfg.DBMinConns > cfg.DBMaxConns {
-		return nil, fmt.Errorf("DB_MIN_CONNS must be less than or equal to DB_MAX_CONNS")
+	if cfg.Log, err = parseLogConfig(env, appEnv); err != nil {
+		return nil, err
 	}
 
-	if value, ok := lookup("DB_MAX_CONN_LIFETIME"); ok && strings.TrimSpace(value) != "" {
-		cfg.DBMaxConnLifetime, err = parseDuration("DB_MAX_CONN_LIFETIME", value)
-		if err != nil {
-			return nil, err
-		}
+	if cfg.ShutdownDrainDelay, err = env.Duration("SHUTDOWN_DRAIN_DELAY", 0, true); err != nil {
+		return nil, err
 	}
-	if value, ok := lookup("DB_MAX_CONN_IDLE_TIME"); ok && strings.TrimSpace(value) != "" {
-		cfg.DBMaxConnIdleTime, err = parseDuration("DB_MAX_CONN_IDLE_TIME", value)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if value, ok := lookup("DB_HEALTH_CHECK_PERIOD"); ok && strings.TrimSpace(value) != "" {
-		cfg.DBHealthCheckPeriod, err = parseDuration("DB_HEALTH_CHECK_PERIOD", value)
-		if err != nil {
-			return nil, err
-		}
+	if cfg.ShutdownTimeout, err = env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second, false); err != nil {
+		return nil, err
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -272,60 +206,74 @@ func parseEnvironment(value string) (Environment, error) {
 	}
 }
 
-func parsePort(name, value string) (int, error) {
-	port, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", name, err)
+func parseLogConfig(env envx.Lookup, appEnv Environment) (LogConfig, error) {
+	cfg := LogConfig{Level: slog.LevelInfo, Format: "json"}
+	if appEnv == EnvironmentDevelopment {
+		cfg.Format = "text"
 	}
-	if port < 1 || port > 65535 {
-		return 0, fmt.Errorf("%s must be between 1 and 65535", name)
+	if value, ok := env.String("LOG_FORMAT"); ok {
+		cfg.Format = strings.ToLower(value)
 	}
-	return port, nil
+	if cfg.Format != "json" && cfg.Format != "text" {
+		return cfg, fmt.Errorf("LOG_FORMAT must be one of json, text")
+	}
+	if value, ok := env.String("LOG_LEVEL"); ok {
+		if err := cfg.Level.UnmarshalText([]byte(value)); err != nil {
+			return cfg, fmt.Errorf("LOG_LEVEL must be one of debug, info, warn, error: %w", err)
+		}
+	}
+	return cfg, nil
 }
 
-func parseInt32(name, value string, min, max int32) (int32, error) {
-	parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", name, err)
+// parseDependencies accepts a comma-separated list of lowercase names. "none"
+// is accepted as an explicit way to say "no dependencies".
+func parseDependencies(value string) ([]string, error) {
+	var names []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(value, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		if name == "none" {
+			continue
+		}
+		if !dependencyNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("DEPENDENCIES contains invalid name %q", name)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("DEPENDENCIES lists %q more than once", name)
+		}
+		seen[name] = true
+		names = append(names, name)
 	}
-	result := int32(parsed)
-	if result < min || result > max {
-		return 0, fmt.Errorf("%s must be between %d and %d", name, min, max)
-	}
-	return result, nil
-}
-
-func parseDuration(name, value string) (time.Duration, error) {
-	duration, err := time.ParseDuration(strings.TrimSpace(value))
-	if err != nil {
-		return 0, fmt.Errorf("%s must be a duration such as 30s, 5m, or 1h: %w", name, err)
-	}
-	if duration <= 0 {
-		return 0, fmt.Errorf("%s must be greater than zero", name)
-	}
-	return duration, nil
+	return names, nil
 }
 
 func (c *Config) validate() error {
-	if c.Env != EnvironmentDevelopment && c.SessionSecret == "" {
-		return fmt.Errorf("SESSION_SECRET is required when APP_ENV=%s", c.Env)
-	}
-	if c.Env != EnvironmentDevelopment && c.SessionSecret == defaultSessionSecret {
-		return fmt.Errorf("SESSION_SECRET must not use the development default when APP_ENV=%s", c.Env)
-	}
-	if c.Env != EnvironmentDevelopment && len(c.SessionSecret) < minSessionSecretLen {
-		return fmt.Errorf("SESSION_SECRET must be at least %d characters when APP_ENV=%s", minSessionSecretLen, c.Env)
-	}
-	if c.Env != EnvironmentDevelopment && !hasEnoughSecretVariety(c.SessionSecret) {
-		return fmt.Errorf("SESSION_SECRET must contain enough character variety when APP_ENV=%s", c.Env)
-	}
-
-	if err := validateDatabaseURL(c.Env, c.DatabaseURL); err != nil {
-		return err
+	if c.SessionSecret != "" && c.Env != EnvironmentDevelopment {
+		if c.SessionSecret == defaultSessionSecret {
+			return fmt.Errorf("SESSION_SECRET must not use the development default when APP_ENV=%s", c.Env)
+		}
+		if len(c.SessionSecret) < minSessionSecretLen {
+			return fmt.Errorf("SESSION_SECRET must be at least %d characters when APP_ENV=%s", minSessionSecretLen, c.Env)
+		}
+		if !hasEnoughSecretVariety(c.SessionSecret) {
+			return fmt.Errorf("SESSION_SECRET must contain enough character variety when APP_ENV=%s", c.Env)
+		}
 	}
 
-	if isPublicMetaHost(c.Meta.Host) && !c.Meta.AllowPublicHost {
-		return fmt.Errorf("META_HOST=%s requires ALLOW_PUBLIC_META_HOST=true", c.Meta.Host)
+	if c.Meta.AuthToken != "" && len(c.Meta.AuthToken) < minMetaAuthTokenLen {
+		return fmt.Errorf("META_AUTH_TOKEN must be at least %d characters", minMetaAuthTokenLen)
+	}
+
+	if isPublicMetaHost(c.Meta.Host) {
+		if !c.Meta.AllowPublicHost {
+			return fmt.Errorf("META_HOST=%s requires ALLOW_PUBLIC_META_HOST=true", c.Meta.Host)
+		}
+		if c.Meta.AuthToken == "" {
+			return fmt.Errorf("META_HOST=%s is publicly routable and requires META_AUTH_TOKEN", c.Meta.Host)
+		}
 	}
 
 	switch c.Meta.VersionMode {
@@ -335,39 +283,6 @@ func (c *Config) validate() error {
 	}
 
 	return nil
-}
-
-func validateDatabaseURL(env Environment, databaseURL string) error {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		return fmt.Errorf("DATABASE_URL must be a valid URL: %w", err)
-	}
-	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
-		return fmt.Errorf("DATABASE_URL must use postgres or postgresql scheme")
-	}
-
-	if env != EnvironmentProduction {
-		return nil
-	}
-
-	sslmode := parsed.Query().Get("sslmode")
-	if sslmode == "" || sslmode == "disable" {
-		return fmt.Errorf("production DATABASE_URL must require TLS verification")
-	}
-	if sslmode != "verify-full" {
-		return fmt.Errorf("production DATABASE_URL must use sslmode=verify-full")
-	}
-	return nil
-}
-
-func devDatabaseURL() string {
-	parts := []string{
-		"postgres://testuser",
-		":",
-		"testpassword",
-		"@localhost:15432/demo-go-app?sslmode=disable",
-	}
-	return strings.Join(parts, "")
 }
 
 func hasEnoughSecretVariety(secret string) bool {
@@ -402,37 +317,16 @@ func isPublicMetaHost(host string) bool {
 	if addr.IsUnspecified() {
 		return true
 	}
-	if addr.IsLoopback() {
-		return false
-	}
-	if addr.IsPrivate() {
+	if addr.IsLoopback() || addr.IsPrivate() {
 		return false
 	}
 	return net.IP(addr.AsSlice()).IsGlobalUnicast()
 }
 
-func (c *Config) CloseDB() {
-	if c.DBPool != nil {
-		c.DBPool.Close()
-	}
-}
-
+// SensitiveDebugLoggingEnabled reports whether debug logging may include
+// unredacted values. It is never true in staging or production.
 func (c *Config) SensitiveDebugLoggingEnabled() bool {
 	return c.Debug && (c.Env == EnvironmentDevelopment || c.Env == EnvironmentTest)
-}
-
-func (c *Config) PingDB(ctx context.Context) error {
-	if c.DBPool == nil {
-		return fmt.Errorf("database pool is not configured")
-	}
-
-	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := c.DBPool.Ping(pingCtx); err != nil {
-		return fmt.Errorf("database ping failed: %w", err)
-	}
-	return nil
 }
 
 func parseTrustedProxyCIDRs(values string) ([]netip.Prefix, error) {

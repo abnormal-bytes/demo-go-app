@@ -1,0 +1,28 @@
+# Exercises every optional template so `make chart-lint` renders them all.
+config:
+  dependencies: [postgres, redis]
+  metaUI: true
+  uiEnabled: false
+env:
+  DB_MAX_CONNS: "20"
+secretEnv:
+  - {name: DATABASE_URL, secretName: demo-db, key: url}
+  - {name: REDIS_URL, secretName: demo-redis, key: url}
+metaAuth:
+  existingSecret: demo-meta
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: demo-tls
+      hosts: [demo-go-app.example.com]
+autoscaling:
+  enabled: true
+metrics:
+  serviceMonitor:
+    enabled: true
+    bearerTokenSecret: {name: demo-meta, key: token}
+networkPolicy:
+  metaIngressFrom:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: monitoring}

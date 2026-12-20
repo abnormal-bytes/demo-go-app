@@ -10,6 +10,8 @@ type AttemptLimiter struct {
 	limit   int
 	window  time.Duration
 	entries map[string][]time.Time
+	// lastSweep bounds memory: keys that are never seen again are dropped.
+	lastSweep time.Time
 }
 
 func NewAttemptLimiter(limit int, window time.Duration) *AttemptLimiter {
@@ -23,6 +25,7 @@ func NewAttemptLimiter(limit int, window time.Duration) *AttemptLimiter {
 func (l *AttemptLimiter) Allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.sweep(now)
 
 	attempts := l.entries[key][:0]
 	cutoff := now.Add(-l.window)
@@ -39,4 +42,18 @@ func (l *AttemptLimiter) Allow(key string, now time.Time) bool {
 	attempts = append(attempts, now)
 	l.entries[key] = attempts
 	return true
+}
+
+// sweep removes keys whose attempts have all aged out. It runs at most once per window.
+func (l *AttemptLimiter) sweep(now time.Time) {
+	if now.Sub(l.lastSweep) < l.window {
+		return
+	}
+	l.lastSweep = now
+	cutoff := now.Add(-l.window)
+	for key, times := range l.entries {
+		if len(times) == 0 || !times[len(times)-1].After(cutoff) {
+			delete(l.entries, key)
+		}
+	}
 }

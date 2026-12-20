@@ -20,20 +20,20 @@ var DefaultHTTPMetrics = NewHTTPMetrics(prometheus.DefaultRegisterer)
 func NewHTTPMetrics(reg prometheus.Registerer) *HTTPMetrics {
 	metrics := &HTTPMetrics{
 		requestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "timetrail_http_requests_total",
+			Name: "http_requests_total",
 			Help: "Total HTTP requests handled by the service.",
 		}, []string{"method", "route", "status"}),
 		requestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "timetrail_http_request_duration_seconds",
+			Name:    "http_request_duration_seconds",
 			Help:    "HTTP request latency by route and response status.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"method", "route", "status"}),
 		requestsActive: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "timetrail_http_requests_in_flight",
+			Name: "http_requests_in_flight",
 			Help: "Current number of in-flight HTTP requests.",
 		}),
 		panicsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "timetrail_http_panics_total",
+			Name: "http_panics_total",
 			Help: "Total recovered HTTP handler panics.",
 		}, []string{"method", "route"}),
 	}
@@ -78,11 +78,4 @@ func (m *HTTPMetrics) ObservePanic(r *http.Request) {
 		m = DefaultHTTPMetrics
 	}
 	m.panicsTotal.WithLabelValues(r.Method, routeLabel(r)).Inc()
-}
-
-func routeLabel(r *http.Request) string {
-	if r.Pattern != "" {
-		return r.Pattern
-	}
-	return "unmatched"
 }

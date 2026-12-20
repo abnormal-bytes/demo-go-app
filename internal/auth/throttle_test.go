@@ -22,3 +22,16 @@ func TestAttemptLimiter(t *testing.T) {
 		t.Fatal("attempt after window rejected")
 	}
 }
+
+func TestAttemptLimiterSweepsIdleKeys(t *testing.T) {
+	limiter := NewAttemptLimiter(1, time.Minute)
+	start := time.Now()
+	for _, key := range []string{"a", "b", "c"} {
+		limiter.Allow(key, start)
+	}
+
+	limiter.Allow("d", start.Add(2*time.Minute))
+	if got := len(limiter.entries); got != 1 {
+		t.Fatalf("entries = %d; want 1 after idle keys are swept", got)
+	}
+}

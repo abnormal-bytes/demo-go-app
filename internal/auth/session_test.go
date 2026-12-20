@@ -10,7 +10,7 @@ import (
 )
 
 func TestSessionCookieFlags(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentProduction, true)
+	manager := newTestManager(t, config.EnvironmentProduction, true)
 	session := manager.NewSession()
 	rr := httptest.NewRecorder()
 
@@ -36,7 +36,7 @@ func TestSessionCookieFlags(t *testing.T) {
 }
 
 func TestSessionMiddlewarePersistsAndLoadsEncryptedSession(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentDevelopment, true)
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
 	session := manager.NewSession()
 	manager.Authenticate(session, "user-1", "admin")
 	rr := httptest.NewRecorder()
@@ -64,7 +64,7 @@ func TestSessionMiddlewarePersistsAndLoadsEncryptedSession(t *testing.T) {
 }
 
 func TestSessionManagerCanUseSignedOnlyCookies(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentDevelopment, false)
+	manager := newTestManager(t, config.EnvironmentDevelopment, false)
 	session := manager.NewSession()
 	session.UserID = "user-2"
 	session.Role = "editor"
@@ -82,7 +82,7 @@ func TestSessionManagerCanUseSignedOnlyCookies(t *testing.T) {
 }
 
 func TestSessionRotationAndDestroy(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentDevelopment, true)
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
 	session := manager.NewSession()
 	originalID := session.ID
 	originalCSRF := session.CSRFToken
@@ -99,7 +99,7 @@ func TestSessionRotationAndDestroy(t *testing.T) {
 }
 
 func TestRequireCSRF(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentDevelopment, true)
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
 	session := manager.NewSession()
 
 	handler := manager.Middleware()(manager.RequireCSRF()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +128,7 @@ func TestRequireCSRF(t *testing.T) {
 }
 
 func TestRequireRole(t *testing.T) {
-	manager := NewSessionManager("very-secret-session-key-material", config.EnvironmentDevelopment, true)
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
 	handler := manager.RequireRole("admin")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -152,4 +152,53 @@ func TestRequireRole(t *testing.T) {
 
 func withSession(ctx context.Context, session *Session) context.Context {
 	return context.WithValue(ctx, sessionContextKey{}, session)
+}
+
+func newTestManager(t *testing.T, env config.Environment, encrypt bool) *SessionManager {
+	t.Helper()
+	manager, err := NewSessionManager("very-secret-session-key-material", env, encrypt)
+	if err != nil {
+		t.Fatalf("NewSessionManager() error = %v", err)
+	}
+	return manager
+}
+
+func TestNewSessionManagerRejectsEmptySecret(t *testing.T) {
+	if _, err := NewSessionManager("", config.EnvironmentProduction, true); err != ErrEmptySecret {
+		t.Fatalf("NewSessionManager() error = %v; want ErrEmptySecret", err)
+	}
+}
+
+func TestSessionCookieIsSentEvenWhenHandlerWritesBody(t *testing.T) {
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
+	handler := manager.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		manager.Authenticate(SessionFromContext(r.Context()), "user-1", "admin")
+		_, _ = w.Write([]byte("hello"))
+	}))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if len(rr.Result().Cookies()) == 0 {
+		t.Fatal("Set-Cookie missing when handler wrote a body")
+	}
+}
+
+func TestSessionMiddlewareReplacesUnreadableCookie(t *testing.T) {
+	manager := newTestManager(t, config.EnvironmentDevelopment, true)
+	handler := manager.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: manager.CookieName, Value: "garbage-from-an-old-secret"})
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d; want %d", rr.Code, http.StatusOK)
+	}
+	if len(rr.Result().Cookies()) == 0 {
+		t.Fatal("expected a fresh session cookie to replace the unreadable one")
+	}
 }

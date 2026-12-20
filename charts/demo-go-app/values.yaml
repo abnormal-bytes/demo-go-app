@@ -1,0 +1,161 @@
+replicaCount: 2
+
+image:
+  repository: demo-go-app
+  tag: "" # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Application settings. These map one-to-one onto the service's environment
+# variables (see README.md in the repo root).
+config:
+  appEnv: production # development | test | staging | production
+  serviceName: "" # defaults to the chart name; used in logs and trace names
+  logLevel: info
+  logFormat: json
+  uiEnabled: true # templ/htmx pages and /static on the app server; false for API-only services
+  metaUI: false # status page on the management server
+  metaVersionMode: redacted # redacted | full | off
+  trustedProxyCIDRs: "" # e.g. "10.0.0.0/8" when behind an ingress controller
+  # External systems the service needs. Readiness waits for every one of them.
+  # Each name must be registered in cmd/web/dependencies.go.
+  dependencies: []
+  # Order matters: drain must finish, then shutdown timeout, inside terminationGracePeriodSeconds.
+  shutdownDrainDelay: 5s
+  shutdownTimeout: 10s
+
+# Extra plain environment variables, for example DB_MAX_CONNS: "20".
+env: {}
+
+# Environment variables sourced from existing Secrets. Typical entries:
+#   - {name: DATABASE_URL, secretName: my-app-db,   key: url}
+#   - {name: REDIS_URL,    secretName: my-app-redis, key: url}
+#   - {name: SESSION_SECRET, secretName: my-app,     key: session-secret}
+secretEnv: []
+
+# Raw Kubernetes env entries and envFrom sources, for anything else.
+extraEnv: []
+envFrom: []
+
+# Optional bearer token protecting /metrics, /version and /status.
+# /healthz and /readyz stay open so probes work without credentials.
+metaAuth:
+  existingSecret: ""
+  key: token
+
+ports:
+  app: 8080
+  meta: 8081
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+# The management port is never put on the public Service. Enable this to give
+# Prometheus (or operators) a cluster-internal Service for it.
+metaService:
+  enabled: false
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: demo-go-app.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+metrics:
+  # Requires the Prometheus Operator CRDs. Turns on metaService automatically.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+    # Needed only when metaAuth is set: a Secret in the release namespace.
+    bearerTokenSecret:
+      name: ""
+      key: token
+
+# Rolling updates never reduce capacity: new pods must be Ready first.
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+
+# Must exceed config.shutdownDrainDelay + config.shutdownTimeout.
+terminationGracePeriodSeconds: 30
+
+probes:
+  startup:
+    failureThreshold: 30
+    periodSeconds: 2
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Who may reach the app port. Empty means any pod that can route to it.
+  appIngressFrom: []
+  # Who may reach the management port (metrics scraping). Empty means nobody
+  # but the kubelet, which CNIs always allow for probes.
+  metaIngressFrom: []
+  # Example:
+  # metaIngressFrom:
+  #   - namespaceSelector:
+  #       matchLabels: {kubernetes.io/metadata.name: monitoring}
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Defaults to spreading replicas across nodes when empty.
+topologySpreadConstraints: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

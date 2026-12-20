@@ -1,3 +1,10 @@
+# Local development infrastructure. Only what the service declares in
+# DEPENDENCIES is needed; `make run` with no DEPENDENCIES starts nothing here.
+#
+# Adding redis/rabbitmq for local work? Add a service below the same way and
+# see docs/dependencies.md.
+name: demo-go-app
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -8,9 +15,7 @@ services:
     ports:
       - "15432:5432"
     volumes:
-      - timetrail_dev_pgdata:/var/lib/postgresql/data
-      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
-      - ../../internal/db/migrations:/app/db/migrations:ro
+      - demo_go_app_dev_pgdata:/var/lib/postgresql/data
       - ../../internal/db/seed:/app/db/seed:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U testuser -d demo-go-app"]
@@ -19,5 +24,4 @@ services:
       retries: 15
 
 volumes:
-  timetrail_dev_pgdata:
-    name: timetrail_dev_pgdata
+  demo_go_app_dev_pgdata:

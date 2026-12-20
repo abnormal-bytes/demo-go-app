@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "replicaCount": {"type": "integer", "minimum": 0},
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "appEnv": {"enum": ["development", "test", "staging", "production"]},
+        "logFormat": {"enum": ["json", "text"]},
+        "logLevel": {"enum": ["debug", "info", "warn", "error"]},
+        "uiEnabled": {"type": "boolean"},
+        "metaUI": {"type": "boolean"},
+        "metaVersionMode": {"enum": ["redacted", "full", "off"]},
+        "dependencies": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"},
+          "uniqueItems": true
+        }
+      }
+    },
+    "secretEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "secretName", "key"],
+        "properties": {
+          "name": {"type": "string"},
+          "secretName": {"type": "string"},
+          "key": {"type": "string"}
+        }
+      }
+    },
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1}
+  }
+}

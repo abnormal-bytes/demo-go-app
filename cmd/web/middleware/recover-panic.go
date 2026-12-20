@@ -3,6 +3,7 @@ package middleware
 import (
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 )
 
 func RecoverPanic(logger *slog.Logger) func(http.Handler) http.Handler {
@@ -14,13 +15,23 @@ func RecoverPanicWithMetrics(logger *slog.Logger, metrics *HTTPMetrics) func(htt
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			recorder := newResponseTracker(w)
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					recorder.Header().Set("Connection", "close")
-					metrics.ObservePanic(r)
-					logger.Error("panic recovered", "error", recovered)
-					if !recorder.wroteHeader {
-						http.Error(recorder, "Internal Server Error", http.StatusInternalServerError)
-					}
+				recovered := recover()
+				if recovered == nil {
+					return
+				}
+				// net/http uses this sentinel to abort a response on purpose.
+				if recovered == http.ErrAbortHandler {
+					panic(recovered)
+				}
+				recorder.Header().Set("Connection", "close")
+				metrics.ObservePanic(r)
+				logger.Error("panic recovered",
+					"error", recovered,
+					"request_id", RequestIDFromContext(r.Context()),
+					"stack", string(debug.Stack()),
+				)
+				if !recorder.wroteHeader {
+					http.Error(recorder, "Internal Server Error", http.StatusInternalServerError)
 				}
 			}()
 			next.ServeHTTP(recorder, r)

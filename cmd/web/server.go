@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
@@ -19,60 +16,63 @@ import (
 
 func newServer(handler http.Handler, cfg config.ServerConfig) *http.Server {
 	return &http.Server{
-		Addr:         cfg.Addr(),
-		Handler:      handler,
-		ReadTimeout:  cfg.ReadTimeout,
-		WriteTimeout: cfg.WriteTimeout,
-		IdleTimeout:  cfg.IdleTimeout,
+		Addr:              cfg.Addr(),
+		Handler:           handler,
+		ReadHeaderTimeout: cfg.ReadTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 	}
 }
 
-func run(servers ...*http.Server) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+// run serves until ctx is cancelled (SIGINT/SIGTERM) or a server fails, then
+// shuts down in the order Kubernetes expects: report not-ready first, wait for
+// load balancers to notice (SHUTDOWN_DRAIN_DELAY), then drain in-flight requests.
+func run(ctx context.Context, logger *slog.Logger, cfg *config.Config, readiness *systems.Readiness, servers ...*http.Server) error {
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, server := range servers {
 		ln, err := net.Listen("tcp", server.Addr)
 		if err != nil {
-			closeListeners(listeners)
+			closeListeners(logger, listeners)
 			return fmt.Errorf("listen on %s: %w", server.Addr, err)
 		}
 		listeners = append(listeners, ln)
 	}
 
-	systems.Ready()
+	readiness.Ready()
 
 	errCh := make(chan error, len(servers))
 	for i, server := range servers {
 		ln := listeners[i]
-		go func(server *http.Server, ln net.Listener) {
-			log.Printf("Starting v%s on %s", version.SemVer(), ln.Addr())
+		go func() {
+			logger.Info("listening", "addr", ln.Addr().String(), "version", version.SemVer())
 			if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- fmt.Errorf("serve on %s: %w", server.Addr, err)
 				return
 			}
 			errCh <- nil
-		}(server, ln)
+		}()
 	}
 
 	var runErr error
 	select {
 	case <-ctx.Done():
-		log.Println("Shutting down server...")
+		logger.Info("shutdown signal received")
 	case err := <-errCh:
-		if err != nil {
-			runErr = err
-			log.Printf("Server failure: %v", err)
-		} else {
+		runErr = err
+		if runErr == nil {
 			runErr = errors.New("server exited unexpectedly")
-			log.Printf("Server failure: %v", runErr)
 		}
+		logger.Error("server failure", "error", runErr)
 	}
 
-	systems.NotReady()
-	shutdownErr := shutdownAll(servers)
-	if shutdownErr != nil {
+	readiness.NotReady()
+	if runErr == nil && cfg.ShutdownDrainDelay > 0 {
+		logger.Info("draining", "delay", cfg.ShutdownDrainDelay.String())
+		time.Sleep(cfg.ShutdownDrainDelay)
+	}
+
+	if shutdownErr := shutdownAll(cfg.ShutdownTimeout, servers); shutdownErr != nil {
 		if runErr != nil {
 			return fmt.Errorf("%v; shutdown: %w", runErr, shutdownErr)
 		}
@@ -82,25 +82,25 @@ func run(servers ...*http.Server) error {
 		return runErr
 	}
 
-	log.Println("Server Gracefully Stopped")
+	logger.Info("stopped gracefully")
 	return nil
 }
 
-func closeListeners(listeners []net.Listener) {
+func closeListeners(logger *slog.Logger, listeners []net.Listener) {
 	for _, ln := range listeners {
 		if err := ln.Close(); err != nil {
-			log.Printf("Could not close listener %s: %v", ln.Addr(), err)
+			logger.Warn("could not close listener", "addr", ln.Addr().String(), "error", err)
 		}
 	}
 }
 
-func shutdownAll(servers []*http.Server) error {
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func shutdownAll(timeout time.Duration, servers []*http.Server) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var shutdownErr error
 	for _, server := range servers {
-		if err := server.Shutdown(shutdownCtx); err != nil {
+		if err := server.Shutdown(ctx); err != nil {
 			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown %s: %w", server.Addr, err))
 		}
 	}

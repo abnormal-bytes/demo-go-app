@@ -1,9 +1,9 @@
-FROM golang:1.26.2-alpine@sha256:f85330846cde1e57ca9ec309382da3b8e6ae3ab943d2739500e08c86393a21b1 AS base
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS base
 
 WORKDIR /src
 
 ENV GOCACHE=/tmp/go-build
-ENV GOTOOLCHAIN=go1.26.2
+ENV GOTOOLCHAIN=go1.26.12
 
 RUN apk add --no-cache ca-certificates make
 
@@ -28,39 +28,42 @@ FROM generated AS build-artifact
 RUN mkdir -p /out
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG SOURCE_DATE_EPOCH=0
-ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/web ./cmd/web
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false \
+	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
+	-o /out/web ./cmd/web
 
-FROM alpine:3.22@sha256:310c62b5e7ca5b08167e4384c68db0fd2905dd9c7493756d356e893909057601 AS runtime
-
-WORKDIR /app
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
 
 ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 
+# A numeric UID lets Kubernetes verify runAsNonRoot; a user name cannot be verified.
 RUN apk add --no-cache ca-certificates \
-	&& addgroup -S app \
-	&& adduser -S -G app app
+	&& addgroup -S -g 10001 app \
+	&& adduser -S -u 10001 -G app app
 
 LABEL org.opencontainers.image.title="demo-go-app" \
 	org.opencontainers.image.version="$VERSION" \
 	org.opencontainers.image.revision="$VCS_REF" \
 	org.opencontainers.image.created="$BUILD_DATE"
 
-COPY --from=build-artifact /out/web ./web
-COPY --from=build-artifact /src/internal/ui ./internal/ui
+# Templates and static assets are compiled into the binary.
+COPY --from=build-artifact /out/web /app/web
 
-USER app
+USER 10001:10001
 
-EXPOSE 8080
+EXPOSE 8080 8081
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1
+# Docker-only convenience; Kubernetes uses the probes in the Helm chart.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+	CMD wget -qO- "http://127.0.0.1:${META_PORT:-8081}/healthz" >/dev/null 2>&1 || exit 1
 
-ENTRYPOINT ["./web"]
+ENTRYPOINT ["/app/web"]
 
 FROM runtime AS debug
 USER root
 RUN apk add --no-cache bind-tools busybox-extras curl
-USER app
+USER 10001:10001

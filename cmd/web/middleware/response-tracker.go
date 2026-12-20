@@ -33,3 +33,8 @@ func (r *responseTracker) Write(data []byte) (int, error) {
 	r.bytes += n
 	return n, err
 }
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (r *responseTracker) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}

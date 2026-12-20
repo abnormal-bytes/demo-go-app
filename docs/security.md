@@ -1,24 +1,50 @@
 # Security
 
-## Supported Security Baseline
+What the template does by default, and what it deliberately leaves to you. Report vulnerabilities per [SECURITY.md](../SECURITY.md) (replace the placeholder contact first).
 
-This template currently provides:
+## Defaults
 
-- typed startup configuration validation
-- separate application and management listeners
-- strict default browser security headers
-- request body limits and route timeouts
-- panic recovery and JSON API fallback errors
-- migration-driven database initialization
-- local verification with tests, `go vet`, `govulncheck`, and `gosec`
+| Area | Control |
+| --- | --- |
+| Config | Fails fast on invalid values. Production requires `sslmode=verify-full` for Postgres. `SESSION_SECRET` is only needed by services that use sessions; if set outside development it must be 32+ characters with variety. A public meta bind requires `ALLOW_PUBLIC_META_HOST=true` **and** `META_AUTH_TOKEN`. `META_AUTH_TOKEN` must be 16+ characters. Unknown `DEPENDENCIES` stop startup. |
+| Management plane | Separate listener, loopback by default, never on the app mux. Only `/healthz` and `/readyz` are open (up/down only); `/metrics`, `/version`, `/status` need the bearer token when one is set (compared in constant time). `META_VERSION_MODE`: `redacted` (default), `full`, `off`. |
+| HTTP headers | CSP (`default-src 'self'`, no inline script/style), Referrer-Policy, Permissions-Policy, COOP, CORP, `nosniff`, `X-Frame-Options: DENY`, HSTS in production. Present on every response including 404, 500 and timeouts. COEP is intentionally absent. |
+| Limits | 1 MiB request body, 5s route timeout, server read/write/idle timeouts. |
+| Request handling | Strict JSON (content type, unknown fields, one document, size). Upstream `X-Request-Id` accepted only if 64 chars or fewer of `[A-Za-z0-9._-]`. `X-Forwarded-For` honoured only from `TRUSTED_PROXY_CIDRS`, read right to left. CORS off. |
+| Static files | Embedded in the binary, no directory listings, 1 hour cache (not `immutable`; filenames are not content-hashed). |
+| Container | Digest-pinned bases, static binary, numeric non-root UID 10001, no shell tooling beyond busybox (debug image adds curl/dig). |
+| Supply chain | Tool versions pinned in the Makefile; `govulncheck`, `gosec`, `staticcheck`, `golangci-lint` in `make verify` and CI; Dependabot for Go modules, Actions and Docker. |
+
+## Logging
+
+- Request logs: method, route pattern, status, bytes, latency, request ID, remote address. Never the query string.
+- `APP_DEBUG=true` adds headers and query params, **redacted** (authorization, cookies, tokens, passwords, keys) unless `APP_ENV` is `development` or `test`.
+- Use `observability.SecurityEvent` for notable activity (auth failures, rate-limit decisions) and `observability.AuditEvent` for privileged actions (actor, target, trace ID). Treat anything that identifies a secret or personal data as sensitive and keep it out of logs.
+- Retention is a platform decision; the service only writes to stdout.
 
 ## Secrets
 
-Secrets should come from the deployment environment or a secret-management
-system, not from committed files.
+Never commit them, bake them into images, put them in URLs, or log them. Source them from the runtime: Kubernetes Secrets (or an external secrets operator), CI secret store, or a local shell outside git. Document the owner and rotation path of every secret your service adds. Prefer short-lived credentials; rotate immediately after suspected exposure.
 
-## Reporting
+## Sessions, passwords, CSRF (opt-in)
 
-Security issues should be reported privately according to the process in
-[`SECURITY.md`](../SECURITY.md). Replace the placeholder contact before
-organizational adoption.
+`internal/auth` is a reference implementation for cookie-backed browser sessions. It is **not wired into the router**; an API-only or token-authenticated service should ignore it. If you use it:
+
+- `NewSessionManager` refuses an empty secret. Cookies are `HttpOnly`, `SameSite=Lax`, `Secure` outside development, signed (HMAC-SHA256) or optionally AES-GCM encrypted.
+- Sessions are **stateless**: logout clears the cookie but a stolen cookie stays valid until it expires (12h). If you need server-side revocation, add a session store.
+- Change the session (`Authenticate`, `Rotate`, `Destroy`) **before** writing the response body: the cookie is sent with the headers.
+- An unreadable cookie (rotated secret, tampering) is replaced with a fresh anonymous session, not an error.
+- `RequireCSRF` checks `X-CSRF-Token` or the `csrf_token` form field on unsafe methods. Argon2id password hashing helpers are provided (`auth.HashPassword`).
+- `auth.AttemptLimiter` and `api.RateLimiter` are in-memory and per-pod: fine for a single replica or as a first line, not a distributed rate limit.
+- Account lifecycle, MFA, recovery and authorization policy are yours.
+
+## Threat model (short)
+
+Assets: user traffic, credentials and tokens, logs/metrics/traces, database contents, the build and its dependencies. Boundaries: internet to app listener; cluster-internal to meta listener; service to its dependencies; secrets source to runtime; repo to CI to image. The main risks the defaults address: injection and oversized or malformed input, header spoofing, information leakage through management endpoints and logs, unsafe production configuration, and vulnerable dependencies. Not addressed here: authentication and authorization for your domain, tenant isolation, rate limiting across replicas, egress control, and runtime threat detection. Add a service-specific threat model before production.
+
+## Accepted gaps in the template
+
+- No identity-provider integration.
+- No image publishing, signing, SBOM or provenance: add them where your registry lives.
+- No trace exporter, no egress NetworkPolicy.
+- `/healthz` and `/readyz` are unauthenticated by design.

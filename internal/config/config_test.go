@@ -1,105 +1,151 @@
 package config
 
 import (
+	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestParseEnvDevelopmentDefaults(t *testing.T) {
-	cfg, err := ParseEnv(envLookup(nil))
+func TestLoadDefaultsRunWithNoDependencies(t *testing.T) {
+	cfg, err := Load(envLookup(nil))
 	if err != nil {
-		t.Fatalf("ParseEnv() error = %v", err)
+		t.Fatalf("Load() error = %v", err)
 	}
 
 	if cfg.Env != EnvironmentDevelopment {
 		t.Errorf("Env = %q; want %q", cfg.Env, EnvironmentDevelopment)
 	}
-	if cfg.Debug {
-		t.Error("Debug = true; want false")
+	if cfg.ServiceName != DefaultServiceName {
+		t.Errorf("ServiceName = %q; want %q", cfg.ServiceName, DefaultServiceName)
 	}
-	if cfg.Web.Port != 8080 {
-		t.Errorf("Web.Port = %d; want %d", cfg.Web.Port, 8080)
+	if cfg.Web.Port != 8080 || cfg.Meta.Port != 8081 {
+		t.Errorf("ports = %d/%d; want 8080/8081", cfg.Web.Port, cfg.Meta.Port)
 	}
 	if cfg.Meta.Host != "127.0.0.1" {
-		t.Errorf("Meta.Host = %q; want %q", cfg.Meta.Host, "127.0.0.1")
+		t.Errorf("Meta.Host = %q; want 127.0.0.1", cfg.Meta.Host)
 	}
-	if cfg.Meta.Port != 8081 {
-		t.Errorf("Meta.Port = %d; want %d", cfg.Meta.Port, 8081)
+	if len(cfg.Dependencies) != 0 {
+		t.Errorf("Dependencies = %v; want none by default", cfg.Dependencies)
 	}
-	if len(cfg.TrustedProxyCIDRs) != 0 {
-		t.Errorf("TrustedProxyCIDRs length = %d; want 0", len(cfg.TrustedProxyCIDRs))
+	if !cfg.UIEnabled || !cfg.Meta.UIEnabled {
+		t.Errorf("UIEnabled = %v, Meta.UIEnabled = %v; want both true in development", cfg.UIEnabled, cfg.Meta.UIEnabled)
 	}
-	if cfg.Meta.VersionMode != "redacted" {
-		t.Errorf("Meta.VersionMode = %q; want %q", cfg.Meta.VersionMode, "redacted")
+	if cfg.Log.Format != "text" || cfg.Log.Level != slog.LevelInfo {
+		t.Errorf("Log = %+v; want text/info in development", cfg.Log)
 	}
 	if cfg.SessionSecret != defaultSessionSecret {
 		t.Errorf("SessionSecret = %q; want development default", cfg.SessionSecret)
 	}
-	if cfg.DatabaseURL != defaultDatabaseURL {
-		t.Errorf("DatabaseURL = %q; want local default", cfg.DatabaseURL)
-	}
-	if cfg.DBMaxConns != 10 {
-		t.Errorf("DBMaxConns = %d; want %d", cfg.DBMaxConns, 10)
-	}
-	if cfg.DBMaxConnLifetime != time.Hour {
-		t.Errorf("DBMaxConnLifetime = %s; want %s", cfg.DBMaxConnLifetime, time.Hour)
+	if cfg.ShutdownDrainDelay != 0 || cfg.ShutdownTimeout != 10*time.Second {
+		t.Errorf("shutdown = %s/%s; want 0/10s", cfg.ShutdownDrainDelay, cfg.ShutdownTimeout)
 	}
 }
 
-func TestParseEnvCustomTypedValues(t *testing.T) {
-	cfg, err := ParseEnv(envLookup(map[string]string{
+func TestLoadProductionDefaults(t *testing.T) {
+	cfg, err := Load(envLookup(map[string]string{"APP_ENV": "production"}))
+	if err != nil {
+		t.Fatalf("Load() error = %v; production with no secrets must be valid for a service that needs none", err)
+	}
+	if cfg.Meta.UIEnabled {
+		t.Error("Meta.UIEnabled = true; want false outside development/test")
+	}
+	if cfg.Log.Format != "json" {
+		t.Errorf("Log.Format = %q; want json", cfg.Log.Format)
+	}
+	if cfg.SessionSecret != "" {
+		t.Errorf("SessionSecret = %q; want empty", cfg.SessionSecret)
+	}
+}
+
+func TestLoadCustomTypedValues(t *testing.T) {
+	cfg, err := Load(envLookup(map[string]string{
 		"APP_ENV":                "staging",
 		"APP_DEBUG":              "true",
+		"SERVICE_NAME":           "billing",
 		"PORT":                   "9000",
+		"UI_ENABLED":             "false",
 		"META_HOST":              "10.0.0.5",
 		"META_PORT":              "9001",
+		"META_UI":                "true",
 		"TRUSTED_PROXY_CIDRS":    "10.0.0.0/8,192.168.0.0/16",
-		"DATABASE_URL":           "postgres://user:pass@db.example.test/app?sslmode=require",
+		"DEPENDENCIES":           "postgres, Redis",
 		"SESSION_SECRET":         "Staging-secret-1234567890-extra-value",
-		"DB_MAX_CONNS":           "25",
-		"DB_MIN_CONNS":           "5",
-		"DB_MAX_CONN_LIFETIME":   "2h",
-		"DB_MAX_CONN_IDLE_TIME":  "10m",
-		"DB_HEALTH_CHECK_PERIOD": "30s",
 		"ALLOW_PUBLIC_META_HOST": "false",
 		"META_AUTH_TOKEN":        "meta-access-token",
 		"META_VERSION_MODE":      "full",
+		"LOG_FORMAT":             "TEXT",
+		"LOG_LEVEL":              "debug",
+		"SHUTDOWN_DRAIN_DELAY":   "5s",
+		"SHUTDOWN_TIMEOUT":       "20s",
 	}))
 	if err != nil {
-		t.Fatalf("ParseEnv() error = %v", err)
+		t.Fatalf("Load() error = %v", err)
 	}
 
-	if cfg.Env != EnvironmentStaging {
-		t.Errorf("Env = %q; want %q", cfg.Env, EnvironmentStaging)
+	if cfg.Env != EnvironmentStaging || !cfg.Debug || cfg.UIEnabled {
+		t.Errorf("Env/Debug/UIEnabled = %q/%v/%v", cfg.Env, cfg.Debug, cfg.UIEnabled)
 	}
-	if !cfg.Debug {
-		t.Error("Debug = false; want true")
+	if cfg.ServiceName != "billing" || cfg.Web.TraceName != "billing-app" || cfg.Meta.TraceName != "billing-meta" {
+		t.Errorf("service naming = %q/%q/%q", cfg.ServiceName, cfg.Web.TraceName, cfg.Meta.TraceName)
 	}
-	if cfg.Web.Port != 9000 {
-		t.Errorf("Web.Port = %d; want %d", cfg.Web.Port, 9000)
-	}
-	if cfg.Meta.Host != "10.0.0.5" {
-		t.Errorf("Meta.Host = %q; want %q", cfg.Meta.Host, "10.0.0.5")
+	if cfg.Web.Port != 9000 || cfg.Meta.Port != 9001 || cfg.Meta.Host != "10.0.0.5" {
+		t.Errorf("addresses = %d/%d/%s", cfg.Web.Port, cfg.Meta.Port, cfg.Meta.Host)
 	}
 	if len(cfg.TrustedProxyCIDRs) != 2 {
 		t.Errorf("TrustedProxyCIDRs length = %d; want 2", len(cfg.TrustedProxyCIDRs))
 	}
-	if cfg.DBMaxConns != 25 || cfg.DBMinConns != 5 {
-		t.Errorf("pool conns = min %d max %d; want min 5 max 25", cfg.DBMinConns, cfg.DBMaxConns)
+	if want := []string{"postgres", "redis"}; !reflect.DeepEqual(cfg.Dependencies, want) {
+		t.Errorf("Dependencies = %v; want %v", cfg.Dependencies, want)
 	}
-	if cfg.DBHealthCheckPeriod != 30*time.Second {
-		t.Errorf("DBHealthCheckPeriod = %s; want %s", cfg.DBHealthCheckPeriod, 30*time.Second)
+	if cfg.Meta.AuthToken != "meta-access-token" || cfg.Meta.VersionMode != "full" || !cfg.Meta.UIEnabled {
+		t.Errorf("meta = %+v", cfg.Meta)
 	}
-	if cfg.Meta.AuthToken != "meta-access-token" {
-		t.Errorf("Meta.AuthToken = %q; want %q", cfg.Meta.AuthToken, "meta-access-token")
+	if cfg.Log.Format != "text" || cfg.Log.Level != slog.LevelDebug {
+		t.Errorf("Log = %+v", cfg.Log)
 	}
-	if cfg.Meta.VersionMode != "full" {
-		t.Errorf("Meta.VersionMode = %q; want %q", cfg.Meta.VersionMode, "full")
+	if cfg.ShutdownDrainDelay != 5*time.Second || cfg.ShutdownTimeout != 20*time.Second {
+		t.Errorf("shutdown = %s/%s", cfg.ShutdownDrainDelay, cfg.ShutdownTimeout)
 	}
 }
 
-func TestParseEnvRejectsUnsafeProductionConfig(t *testing.T) {
+func TestLoadDependencies(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    []string
+		wantErr string
+	}{
+		{name: "empty", value: "", want: nil},
+		{name: "none", value: "none", want: nil},
+		{name: "one", value: "postgres", want: []string{"postgres"}},
+		{name: "many with spaces and case", value: " Postgres ,REDIS,rabbit-mq", want: []string{"postgres", "redis", "rabbit-mq"}},
+		{name: "trailing comma", value: "postgres,", want: []string{"postgres"}},
+		{name: "duplicate", value: "postgres,postgres", wantErr: "more than once"},
+		{name: "invalid name", value: "post gres", wantErr: "invalid name"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(envLookup(map[string]string{"DEPENDENCIES": tt.value}))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load() error = %v; want to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !reflect.DeepEqual(cfg.Dependencies, tt.want) {
+				t.Fatalf("Dependencies = %v; want %v", cfg.Dependencies, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnsafeConfig(t *testing.T) {
 	validSecret := "Production-secret-1234567890-extra-value"
 
 	tests := []struct {
@@ -108,155 +154,117 @@ func TestParseEnvRejectsUnsafeProductionConfig(t *testing.T) {
 		want string
 	}{
 		{
-			name: "missing session secret",
-			env: map[string]string{
-				"APP_ENV":      "production",
-				"DATABASE_URL": "postgres://user:pass@db.example.test/app?sslmode=verify-full",
-			},
-			want: "SESSION_SECRET is required",
-		},
-		{
-			name: "development session secret",
-			env: map[string]string{
-				"APP_ENV":        "production",
-				"SESSION_SECRET": defaultSessionSecret,
-				"DATABASE_URL":   "postgres://user:pass@db.example.test/app?sslmode=verify-full",
-			},
+			name: "development session secret outside development",
+			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": defaultSessionSecret},
 			want: "development default",
 		},
 		{
 			name: "short session secret",
-			env: map[string]string{
-				"APP_ENV":        "production",
-				"SESSION_SECRET": "short",
-				"DATABASE_URL":   "postgres://user:pass@db.example.test/app?sslmode=verify-full",
-			},
+			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": "short"},
 			want: "at least",
 		},
 		{
-			name: "database ssl disabled",
-			env: map[string]string{
-				"APP_ENV":        "production",
-				"SESSION_SECRET": validSecret,
-				"DATABASE_URL":   "postgres://user:pass@db.example.test/app?sslmode=disable",
-			},
-			want: "TLS verification",
-		},
-		{
-			name: "database ssl require is not verification",
-			env: map[string]string{
-				"APP_ENV":        "production",
-				"SESSION_SECRET": validSecret,
-				"DATABASE_URL":   "postgres://user:pass@db.example.test/app?sslmode=require",
-			},
-			want: "sslmode=verify-full",
+			name: "low variety session secret",
+			env:  map[string]string{"APP_ENV": "staging", "SESSION_SECRET": strings.Repeat("a", 40)},
+			want: "character variety",
 		},
 		{
 			name: "public meta host without opt in",
-			env: map[string]string{
-				"APP_ENV":        "production",
-				"SESSION_SECRET": validSecret,
-				"DATABASE_URL":   "postgres://user:pass@db.example.test/app?sslmode=verify-full",
-				"META_HOST":      "0.0.0.0",
-			},
+			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": validSecret, "META_HOST": "0.0.0.0"},
 			want: "ALLOW_PUBLIC_META_HOST=true",
+		},
+		{
+			name: "public meta host without token",
+			env:  map[string]string{"META_HOST": "0.0.0.0", "ALLOW_PUBLIC_META_HOST": "true"},
+			want: "requires META_AUTH_TOKEN",
+		},
+		{
+			name: "short meta token",
+			env:  map[string]string{"META_AUTH_TOKEN": "short"},
+			want: "META_AUTH_TOKEN must be at least",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ParseEnv(envLookup(tt.env))
+			_, err := Load(envLookup(tt.env))
 			if err == nil {
-				t.Fatal("ParseEnv() error = nil; want error")
+				t.Fatal("Load() error = nil; want error")
 			}
 			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("ParseEnv() error = %q; want to contain %q", err.Error(), tt.want)
+				t.Fatalf("Load() error = %q; want to contain %q", err.Error(), tt.want)
 			}
 		})
 	}
 }
 
-func TestParseEnvRejectsInvalidTypedValues(t *testing.T) {
+func TestLoadRejectsInvalidTypedValues(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
 		want string
 	}{
-		{
-			name: "unknown environment",
-			env:  map[string]string{"APP_ENV": "prodution"},
-			want: "APP_ENV",
-		},
-		{
-			name: "invalid port",
-			env:  map[string]string{"PORT": "banana"},
-			want: "PORT must be an integer",
-		},
-		{
-			name: "invalid debug flag",
-			env:  map[string]string{"APP_DEBUG": "banana"},
-			want: "APP_DEBUG must be a boolean",
-		},
-		{
-			name: "invalid meta host",
-			env:  map[string]string{"META_HOST": "localhost"},
-			want: "META_HOST must be a valid IP address",
-		},
-		{
-			name: "invalid trusted proxy cidr",
-			env:  map[string]string{"TRUSTED_PROXY_CIDRS": "not-a-cidr"},
-			want: "TRUSTED_PROXY_CIDRS",
-		},
-		{
-			name: "invalid meta port",
-			env:  map[string]string{"META_PORT": "70000"},
-			want: "META_PORT must be between",
-		},
-		{
-			name: "invalid database pool min max",
-			env: map[string]string{
-				"DB_MIN_CONNS": "20",
-				"DB_MAX_CONNS": "10",
-			},
-			want: "DB_MIN_CONNS",
-		},
-		{
-			name: "invalid meta version mode",
-			env:  map[string]string{"META_VERSION_MODE": "verbose"},
-			want: "META_VERSION_MODE",
-		},
+		{"unknown environment", map[string]string{"APP_ENV": "prodution"}, "APP_ENV"},
+		{"invalid port", map[string]string{"PORT": "banana"}, "PORT must be an integer"},
+		{"invalid debug flag", map[string]string{"APP_DEBUG": "banana"}, "APP_DEBUG must be a boolean"},
+		{"invalid ui flag", map[string]string{"UI_ENABLED": "banana"}, "UI_ENABLED must be a boolean"},
+		{"invalid meta host", map[string]string{"META_HOST": "localhost"}, "META_HOST must be a valid IP address"},
+		{"invalid trusted proxy cidr", map[string]string{"TRUSTED_PROXY_CIDRS": "not-a-cidr"}, "TRUSTED_PROXY_CIDRS"},
+		{"invalid meta port", map[string]string{"META_PORT": "70000"}, "META_PORT must be between"},
+		{"invalid meta version mode", map[string]string{"META_VERSION_MODE": "verbose"}, "META_VERSION_MODE"},
+		{"invalid log format", map[string]string{"LOG_FORMAT": "xml"}, "LOG_FORMAT"},
+		{"invalid log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
+		{"invalid drain delay", map[string]string{"SHUTDOWN_DRAIN_DELAY": "-1s"}, "SHUTDOWN_DRAIN_DELAY"},
+		{"zero shutdown timeout", map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, "SHUTDOWN_TIMEOUT"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ParseEnv(envLookup(tt.env))
+			_, err := Load(envLookup(tt.env))
 			if err == nil {
-				t.Fatal("ParseEnv() error = nil; want error")
+				t.Fatal("Load() error = nil; want error")
 			}
 			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("ParseEnv() error = %q; want to contain %q", err.Error(), tt.want)
+				t.Fatalf("Load() error = %q; want to contain %q", err.Error(), tt.want)
 			}
 		})
 	}
 }
 
-func TestParseEnvAllowsExplicitPublicMetaHostOptIn(t *testing.T) {
-	cfg, err := ParseEnv(envLookup(map[string]string{
+func TestLoadAllowsPublicMetaHostWithOptInAndToken(t *testing.T) {
+	cfg, err := Load(envLookup(map[string]string{
 		"APP_ENV":                "production",
-		"SESSION_SECRET":         "Production-secret-1234567890-extra-value",
-		"DATABASE_URL":           "postgres://user:pass@db.example.test/app?sslmode=verify-full",
 		"META_HOST":              "0.0.0.0",
 		"ALLOW_PUBLIC_META_HOST": "true",
+		"META_AUTH_TOKEN":        "a-long-enough-token",
 	}))
 	if err != nil {
-		t.Fatalf("ParseEnv() error = %v", err)
+		t.Fatalf("Load() error = %v", err)
 	}
+	if !cfg.Meta.AllowPublicHost || cfg.Meta.Host != "0.0.0.0" {
+		t.Errorf("Meta = %+v", cfg.Meta)
+	}
+}
 
-	if !cfg.Meta.AllowPublicHost {
-		t.Error("Meta.AllowPublicHost = false; want true")
+func TestLoadAllowsPrivateMetaHostWithoutToken(t *testing.T) {
+	// Pod IPs are private; the Helm chart relies on this.
+	if _, err := Load(envLookup(map[string]string{"APP_ENV": "production", "META_HOST": "10.42.0.7"})); err != nil {
+		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Meta.Host != "0.0.0.0" {
-		t.Errorf("Meta.Host = %q; want %q", cfg.Meta.Host, "0.0.0.0")
+}
+
+func TestSensitiveDebugLoggingOnlyInDevelopmentAndTest(t *testing.T) {
+	tests := map[Environment]bool{
+		EnvironmentDevelopment: true,
+		EnvironmentTest:        true,
+		EnvironmentStaging:     false,
+		EnvironmentProduction:  false,
+	}
+	for env, want := range tests {
+		cfg := &Config{Env: env, Debug: true}
+		if got := cfg.SensitiveDebugLoggingEnabled(); got != want {
+			t.Errorf("%s: SensitiveDebugLoggingEnabled() = %v; want %v", env, got, want)
+		}
 	}
 }
 

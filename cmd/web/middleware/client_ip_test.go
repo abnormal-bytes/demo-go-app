@@ -3,38 +3,42 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
-func TestParseTrustedProxyCIDRs(t *testing.T) {
-	prefixes, err := ParseTrustedProxyCIDRs("10.0.0.0/8, 192.168.0.0/16")
-	if err != nil {
-		t.Fatalf("ParseTrustedProxyCIDRs() error = %v", err)
+func clientIPRequest(remote string, forwarded ...string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = remote
+	for _, value := range forwarded {
+		req.Header.Add("X-Forwarded-For", value)
 	}
-	if len(prefixes) != 2 {
-		t.Fatalf("len(prefixes) = %d; want 2", len(prefixes))
-	}
+	return req
 }
 
-func TestClientIPPolicyUsesRemoteAddrWhenUntrusted(t *testing.T) {
-	policy := ClientIPPolicy{}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "203.0.113.10:1234"
-	req.Header.Set("X-Forwarded-For", "198.51.100.20")
+func TestClientIPPolicy(t *testing.T) {
+	trusted := ClientIPPolicy{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 
-	if got := policy.ClientIP(req); got != "203.0.113.10" {
-		t.Fatalf("ClientIP() = %q; want %q", got, "203.0.113.10")
+	tests := []struct {
+		name   string
+		policy ClientIPPolicy
+		req    *http.Request
+		want   string
+	}{
+		{"untrusted peer ignores header", ClientIPPolicy{}, clientIPRequest("203.0.113.10:1234", "198.51.100.20"), "203.0.113.10"},
+		{"trusted peer uses forwarded client", trusted, clientIPRequest("10.1.2.3:1234", "198.51.100.20"), "198.51.100.20"},
+		{"skips trusted hops", trusted, clientIPRequest("10.1.2.3:1234", "198.51.100.20, 10.9.9.9"), "198.51.100.20"},
+		{"spoofed left-most entry is not trusted", trusted, clientIPRequest("10.1.2.3:1234", "1.2.3.4, 198.51.100.20"), "198.51.100.20"},
+		{"multiple header lines", trusted, clientIPRequest("10.1.2.3:1234", "1.2.3.4", "198.51.100.20"), "198.51.100.20"},
+		{"malformed hop falls back to peer", trusted, clientIPRequest("10.1.2.3:1234", "198.51.100.20, garbage"), "10.1.2.3"},
+		{"no header falls back to peer", trusted, clientIPRequest("10.1.2.3:1234"), "10.1.2.3"},
 	}
-}
 
-func TestClientIPPolicyUsesForwardedForWhenTrusted(t *testing.T) {
-	prefixes, _ := ParseTrustedProxyCIDRs("10.0.0.0/8")
-	policy := ClientIPPolicy{TrustedProxies: prefixes}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.1.2.3:1234"
-	req.Header.Set("X-Forwarded-For", "198.51.100.20, 10.1.2.3")
-
-	if got := policy.ClientIP(req); got != "198.51.100.20" {
-		t.Fatalf("ClientIP() = %q; want %q", got, "198.51.100.20")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.policy.ClientIP(tt.req); got != tt.want {
+				t.Fatalf("ClientIP() = %q; want %q", got, tt.want)
+			}
+		})
 	}
 }

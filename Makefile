@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check generate templ build run test test-integration conformance generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify evidence clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push
+.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template
 
 APP_NAME := demo-go-app
 CMD_PATH := ./cmd/web
@@ -6,57 +6,57 @@ BIN_DIR := ./bin
 BINARY := $(BIN_DIR)/web
 PORT ?= 8080
 GOCACHE ?= /tmp/go-build
-GO_TOOLCHAIN ?= go1.26.2
-GOSEC ?= go run github.com/securego/gosec/v2/cmd/gosec@latest
-GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@latest
-STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@latest
-GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run
+GO_TOOLCHAIN ?= go1.26.12
+
+# Pinned tool versions: bump deliberately, never @latest.
+GOSEC ?= go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
+STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 GOOSE ?= go run github.com/pressly/goose/v3/cmd/goose@v3.24.2
+TEMPL ?= templ
+
 COMPOSE_FILE ?= tools/docker/compose.yaml
 DATABASE_URL ?= postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable
 MIGRATIONS_DIR ?= ./internal/db/migrations
+
+# make run DEPENDENCIES=postgres starts the dev database and enables the postgres
+# dependency. With no DEPENDENCIES the service runs on its own.
+DEPENDENCIES ?=
+ifneq ($(findstring postgres,$(DEPENDENCIES)),)
+RUN_PREREQS := compose-up migrate-up
+endif
+
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
+VERSION_PKG := github.com/abnormal-bytes/demo-go-app/internal/version
 GO_BUILD_FLAGS ?= -trimpath -buildvcs=false
-GO_LDFLAGS ?= -s -w -buildid=
+GO_LDFLAGS ?= -s -w -buildid= -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)
 
 DOCKERFILE ?= Dockerfile
 IMAGE_TAG ?= latest
 IMAGE_NAME ?= $(APP_NAME):$(IMAGE_TAG)
 PUBLISH_IMAGE_NAME ?=
-TEMPL ?= templ
-EVIDENCE_DIR ?= artifacts/evidence
+CHART_DIR ?= charts/$(APP_NAME)
 CONFORMANCE_BINARY ?= $(BINARY)
 
 help:
 	@echo "Available targets:"
-	@echo "  make fmt            Format Go source files"
-	@echo "  make fmt-check      Fail if Go source files need formatting"
-	@echo "  make generate       Generate Go code from templ components"
-	@echo "  make build          Build the web binary"
-	@echo "  make run            Start dev DB with compose, then run app on PORT=$(PORT)"
-	@echo "  make test           Run all Go tests"
-	@echo "  make test-integration Run integration tests against the local Postgres instance"
-	@echo "  make conformance    Run black-box conformance tests against the built service binary"
-	@echo "  make lint           Run go vet"
-	@echo "  make staticcheck    Run staticcheck"
-	@echo "  make golangci-lint  Run golangci-lint"
-	@echo "  make vulncheck      Run govulncheck"
-	@echo "  make security-scan  Run gosec"
-	@echo "  make verify         Run generation, tests, linting, vuln checks, and security scan"
-	@echo "  make evidence       Capture verification and conformance evidence into $(EVIDENCE_DIR)"
-	@echo "  make clean          Remove the built binary"
-	@echo "  make compose-up     Start the dev database"
-	@echo "  make compose-down   Stop the dev database"
-	@echo "  make compose-reset-db Stop the dev database and delete its persisted volume"
-	@echo "  make db-seed-dev    Apply explicit development seed data"
-	@echo "  make migrate-up     Apply database migrations with goose"
-	@echo "  make migrate-down   Roll back the latest database migration with goose"
-	@echo "  make migrate-status Show database migration status with goose"
-	@echo "  make docker-build   Build the Docker image ($(IMAGE_NAME))"
-	@echo "  make docker-build-test Build the Docker test stage"
-	@echo "  make docker-build-verify Build the Docker verification stage"
-	@echo "  make docker-build-debug Build the Docker debug image"
-	@echo "  make docker-run     Run the Docker image on PORT=$(PORT)"
-	@echo "  make docker-push    Tag and push the Docker image when PUBLISH_IMAGE_NAME is set"
+	@echo "  make run                      Run the service on its own (no dependencies)"
+	@echo "  make run DEPENDENCIES=postgres  Start dev Postgres, migrate, and run with it"
+	@echo "  make build                    Build the web binary"
+	@echo "  make generate                 Generate Go code from templ components"
+	@echo "  make test                     Run all Go tests"
+	@echo "  make test-integration         Run integration tests against the dev Postgres"
+	@echo "  make conformance              Black-box tests against the built binary (no database needed)"
+	@echo "  make conformance-postgres     Same, plus the postgres dependency test"
+	@echo "  make verify                   Format check, generate, test, lint, vuln check, security scan"
+	@echo "  make fmt / fmt-check          Format / check formatting"
+	@echo "  make compose-up/down/reset-db Manage the dev database"
+	@echo "  make migrate-up/down/status   Run goose migrations"
+	@echo "  make db-seed-dev              Apply development seed data"
+	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
+	@echo "  make chart-lint               Lint and render the Helm chart"
 
 fmt:
 	gofmt -w .
@@ -78,8 +78,8 @@ build: templ
 	mkdir -p $(BIN_DIR)
 	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BINARY) $(CMD_PATH)
 
-run: compose-up templ
-	GOCACHE=$(GOCACHE) PORT=$(PORT) DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
+run: templ $(RUN_PREREQS)
+	GOCACHE=$(GOCACHE) PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
 
 test: templ
 	GOCACHE=$(GOCACHE) go test ./...
@@ -87,7 +87,10 @@ test: templ
 test-integration: migrate-up
 	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models
 
-conformance: build db-wait
+conformance: build
+	GOCACHE=$(GOCACHE) CONFORMANCE_BINARY="$(CONFORMANCE_BINARY)" go test -count=1 ./internal/conformance
+
+conformance-postgres: build migrate-up
 	GOCACHE=$(GOCACHE) CONFORMANCE_BINARY="$(CONFORMANCE_BINARY)" CONFORMANCE_DATABASE_URL="$(DATABASE_URL)" go test -count=1 ./internal/conformance
 
 generated-drift-check:
@@ -112,14 +115,11 @@ security-scan:
 
 verify: fmt-check generate test lint staticcheck golangci-lint vulncheck security-scan
 
-evidence:
-	./tools/evidence.sh "$(EVIDENCE_DIR)"
-
 clean:
 	rm -f $(BINARY)
 
 compose-up:
-	docker compose -f $(COMPOSE_FILE) up -d postgres
+	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
 
 compose-down:
 	docker compose -f $(COMPOSE_FILE) down
@@ -127,11 +127,10 @@ compose-down:
 compose-reset-db:
 	docker compose -f $(COMPOSE_FILE) down -v
 
-db-seed-dev: compose-up
+db-seed-dev: migrate-up
 	docker compose -f $(COMPOSE_FILE) exec -T postgres psql -v ON_ERROR_STOP=1 -U testuser -d demo-go-app -f /app/db/seed/dev.sql
 
 db-wait: compose-up
-	@docker compose -f $(COMPOSE_FILE) exec -T postgres sh -c 'until pg_isready -U testuser -d demo-go-app >/dev/null 2>&1; do sleep 1; done'
 
 migrate-up: db-wait
 	GOCACHE=$(GOCACHE) $(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" up
@@ -143,7 +142,7 @@ migrate-status: db-wait
 	GOCACHE=$(GOCACHE) $(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" status
 
 docker-build:
-	docker build -f $(DOCKERFILE) --target runtime -t $(IMAGE_NAME) .
+	docker build -f $(DOCKERFILE) --target runtime --build-arg VCS_REF=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_TIME) -t $(IMAGE_NAME) .
 
 docker-build-test:
 	docker build -f $(DOCKERFILE) --target test -t $(APP_NAME):test .
@@ -159,8 +158,17 @@ docker-run:
 
 docker-push:
 	@if [ -z "$(PUBLISH_IMAGE_NAME)" ]; then \
-		echo "PUBLISH_IMAGE_NAME is required, for example registry.example.com/abnormal-bytes/$(APP_NAME):$(IMAGE_TAG)"; \
+		echo "PUBLISH_IMAGE_NAME is required, for example registry.example.com/team/$(APP_NAME):$(IMAGE_TAG)"; \
 		exit 1; \
 	fi
 	docker tag $(IMAGE_NAME) $(PUBLISH_IMAGE_NAME)
 	docker push $(PUBLISH_IMAGE_NAME)
+
+chart-lint:
+	helm lint $(CHART_DIR)
+	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml
+	helm template $(APP_NAME) $(CHART_DIR) >/dev/null
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml >/dev/null
+
+chart-template:
+	helm template $(APP_NAME) $(CHART_DIR)

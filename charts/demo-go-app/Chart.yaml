@@ -1,0 +1,7 @@
+apiVersion: v2
+name: demo-go-app
+description: Generic chart for a Go HTTP service built from the demo-go-app template (app server + management server).
+type: application
+version: 0.1.0
+# Default image tag. CI should override with --set image.tag=<git sha or release>.
+appVersion: "0.0.1"

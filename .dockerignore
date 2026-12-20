@@ -2,8 +2,13 @@
 .gitignore
 .dockerignore
 Dockerfile
+
+# Docs, chart, and local tooling are not needed to build the image.
 README.md
-road-to-prod.md
+SECURITY.md
+docs/
+charts/
+.github/
 
 bin/
 web
@@ -15,9 +20,7 @@ web
 tmp/
 temp/
 
-tools/docker/postgres/data/
-
-.codex/
+.codex
 .cursor/
 .windsurf/
 .aider*

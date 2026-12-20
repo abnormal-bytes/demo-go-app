@@ -1,0 +1,8 @@
+{{ include "app.fullname" . }} deployed.
+
+  App:         Service {{ include "app.fullname" . }}:{{ .Values.service.port }}
+  Management:  pod port {{ .Values.ports.meta }} (/healthz /readyz /metrics) - not exposed by the app Service
+  Dependencies: {{ if .Values.config.dependencies }}{{ join ", " .Values.config.dependencies }}{{ else }}none{{ end }}
+
+Inspect a pod's management plane:
+  kubectl port-forward deploy/{{ include "app.fullname" . }} {{ .Values.ports.meta }}:{{ .Values.ports.meta }}

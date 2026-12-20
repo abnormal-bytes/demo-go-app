@@ -1,0 +1,57 @@
+package pages
+
+type DependencyRow struct {
+	Name    string
+	OK      bool
+	Latency string
+}
+
+type StatusData struct {
+	Live         bool
+	Ready        bool
+	Version      string
+	Dependencies []DependencyRow
+}
+
+templ StatusPage(data StatusData) {
+	<span class="eyebrow">Management status</span>
+	<h1>Status</h1>
+	<p>
+		Version v{ data.Version } ·
+		if data.Ready {
+			<span class="up">ready</span>
+		} else {
+			<span class="down">not ready</span>
+		}
+	</p>
+	@DependencyTable(data.Dependencies)
+}
+
+templ DependencyTable(rows []DependencyRow) {
+	<div id="dependencies" hx-get="/status/dependencies" hx-trigger="every 5s" hx-swap="outerHTML">
+		if len(rows) == 0 {
+			<p class="muted">No dependencies declared. Set DEPENDENCIES to add some.</p>
+		} else {
+			<table>
+				<thead>
+					<tr><th>Dependency</th><th>State</th><th>Last check</th></tr>
+				</thead>
+				<tbody>
+					for _, row := range rows {
+						<tr>
+							<td>{ row.Name }</td>
+							<td>
+								if row.OK {
+									<span class="up">up</span>
+								} else {
+									<span class="down">down</span>
+								}
+							</td>
+							<td class="muted">{ row.Latency }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</div>
+}

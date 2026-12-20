@@ -49,10 +49,7 @@ func LogRequest(logger *slog.Logger, cfg *config.Config) func(http.Handler) http
 			next.ServeHTTP(tracker, r)
 
 			if shouldLogRequest(r.URL.Path) {
-				pattern := r.Pattern
-				if pattern == "" {
-					pattern = path
-				}
+				pattern := routeLabel(r)
 				requestID := RequestIDFromContext(r.Context())
 				attrs := []any{
 					"remote_addr", ip,
@@ -62,7 +59,7 @@ func LogRequest(logger *slog.Logger, cfg *config.Config) func(http.Handler) http
 					"pattern", pattern,
 					"status", tracker.status,
 					"bytes", tracker.bytes,
-					"latency", time.Since(startedAt),
+					"latency_ms", float64(time.Since(startedAt).Microseconds()) / 1000,
 					"request_id", requestID,
 				}
 				if cfg.Debug {

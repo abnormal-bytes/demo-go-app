@@ -68,15 +68,18 @@ func TestIntegrationWithTransactionRollsBack(t *testing.T) {
 	}
 }
 
-func TestIntegrationSchemaVersionConflictClassification(t *testing.T) {
+func TestIntegrationUniqueViolationClassifiedAsConflict(t *testing.T) {
 	pool := testIntegrationPool(t)
-	models, _ := NewModels(pool)
+	ctx := context.Background()
 
-	err := models.SchemaVersions.Insert(context.Background(), &SchemaVersion{
-		Version:     1,
-		Description: "duplicate version",
-	})
-	if ErrorKindOf(err) != ErrorKindConflict {
-		t.Fatalf("ErrorKindOf(err) = %q; want %q", ErrorKindOf(err), ErrorKindConflict)
+	const name = "conflict-counter"
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM counters WHERE name = $1`, name) })
+
+	if _, err := pool.Exec(ctx, `INSERT INTO counters (name) VALUES ($1) ON CONFLICT DO NOTHING`, name); err != nil {
+		t.Fatalf("first insert error = %v", err)
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO counters (name) VALUES ($1)`, name)
+	if ErrorKindOf(ClassifyError(err)) != ErrorKindConflict {
+		t.Fatalf("ErrorKindOf(err) = %q; want %q", ErrorKindOf(ClassifyError(err)), ErrorKindConflict)
 	}
 }

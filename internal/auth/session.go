@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	defaultCookieName = "timetrail_session"
+	defaultCookieName = "session"
 	defaultSessionTTL = 12 * time.Hour
 	csrfHeaderName    = "X-CSRF-Token"
 	csrfFormField     = "csrf_token"
@@ -49,7 +50,14 @@ type SessionManager struct {
 
 type sessionContextKey struct{}
 
-func NewSessionManager(secret string, env config.Environment, encrypt bool) *SessionManager {
+// ErrEmptySecret is returned when sessions are enabled without SESSION_SECRET.
+// An empty secret would still "work" but make every cookie forgeable.
+var ErrEmptySecret = errors.New("session secret is required")
+
+func NewSessionManager(secret string, env config.Environment, encrypt bool) (*SessionManager, error) {
+	if secret == "" {
+		return nil, ErrEmptySecret
+	}
 	signKey := sha256.Sum256([]byte("sign:" + secret))
 	encryptKey := sha256.Sum256([]byte("encrypt:" + secret))
 	return &SessionManager{
@@ -59,30 +67,66 @@ func NewSessionManager(secret string, env config.Environment, encrypt bool) *Ses
 		MaxAge:     defaultSessionTTL,
 		signKey:    signKey[:],
 		encryptKey: encryptKey[:],
-	}
+	}, nil
 }
 
+// Middleware loads the session for each request and persists changes. Session
+// changes (Authenticate, Rotate, Destroy, ...) must happen before the handler
+// writes its response: the cookie is committed with the response headers, so a
+// change made after the first Write cannot reach the client.
 func (m *SessionManager) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, hadCookie, err := m.Load(r)
 			if err != nil {
-				http.Error(w, "Invalid session", http.StatusUnauthorized)
-				return
+				// A cookie we cannot read (tampered, signed with a rotated secret,
+				// or written in the other encrypt mode) must not lock the user out:
+				// replace it with a fresh anonymous session.
+				session, hadCookie = m.NewSession(), false
 			}
+
+			sw := &sessionWriter{ResponseWriter: w, commit: func() {
+				switch {
+				case session.invalidated:
+					m.clearCookie(w)
+				case session.dirty || !hadCookie:
+					_ = m.Save(w, session)
+				}
+			}}
 
 			ctx := context.WithValue(r.Context(), sessionContextKey{}, session)
-			next.ServeHTTP(w, r.WithContext(ctx))
-
-			switch {
-			case session.invalidated:
-				m.clearCookie(w)
-			case session.dirty || !hadCookie:
-				_ = m.Save(w, session)
-			}
+			next.ServeHTTP(sw, r.WithContext(ctx))
+			sw.flush()
 		})
 	}
 }
+
+// sessionWriter commits the session cookie just before response headers are sent.
+type sessionWriter struct {
+	http.ResponseWriter
+	commit    func()
+	committed bool
+}
+
+func (w *sessionWriter) flush() {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	w.commit()
+}
+
+func (w *sessionWriter) WriteHeader(status int) {
+	w.flush()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *sessionWriter) Write(data []byte) (int, error) {
+	w.flush()
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *sessionWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func SessionFromContext(ctx context.Context) *Session {
 	session, _ := ctx.Value(sessionContextKey{}).(*Session)

@@ -12,14 +12,12 @@ type Queryer interface {
 }
 
 type Models struct {
-	Counters       CounterModel
-	SchemaVersions SchemaVersionModel
+	Counters CounterModel
 }
 
 func NewModels(dbConn Queryer) (Models, error) {
 	return Models{
-		Counters:       CounterModel{DB: dbConn},
-		SchemaVersions: SchemaVersionModel{DB: dbConn},
+		Counters: CounterModel{DB: dbConn},
 	}, nil
 }
 

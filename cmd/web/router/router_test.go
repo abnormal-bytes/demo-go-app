@@ -2,122 +2,293 @@ package router
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
+	"github.com/abnormal-bytes/demo-go-app/internal/deps"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
-func TestManagementRoutesOnlyOnMetaMux(t *testing.T) {
-	cfg := testConfig()
-	metaMux := MetaMux(cfg)
-	appMux := AppMux(cfg)
-
-	tests := []struct {
-		name string
-		path string
-		want int
-	}{
-		{name: "healthz", path: "/healthz", want: http.StatusOK},
-		{name: "readyz", path: "/readyz", want: http.StatusServiceUnavailable},
-		{name: "version", path: "/version", want: http.StatusOK},
-		{name: "metrics", path: "/metrics", want: http.StatusOK},
+func testDeps(mutate ...func(*Deps)) Deps {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d := Deps{
+		Config: &config.Config{
+			Env:       config.EnvironmentDevelopment,
+			UIEnabled: true,
+			Web:       config.ServerConfig{TraceName: "test-app"},
+			Meta: config.MetaServerConfig{
+				ServerConfig: config.ServerConfig{TraceName: "test-meta"},
+				VersionMode:  "redacted",
+			},
+		},
+		Logger:       logger,
+		Readiness:    systems.NewReadiness(),
+		Dependencies: deps.NewRegistry(logger),
 	}
+	for _, fn := range mutate {
+		fn(&d)
+	}
+	return d
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			metaResp := httptest.NewRecorder()
-			metaMux.ServeHTTP(metaResp, req)
-			if metaResp.Code != tt.want {
-				t.Fatalf("meta mux status = %d; want %d", metaResp.Code, tt.want)
+func get(h http.Handler, path string, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestManagementRoutesOnlyOnMetaMux(t *testing.T) {
+	d := testDeps()
+	metaMux, appMux := MetaMux(d), AppMux(d)
+
+	for path, want := range map[string]int{
+		"/healthz": http.StatusOK,
+		"/readyz":  http.StatusServiceUnavailable, // process readiness not flipped yet
+		"/version": http.StatusOK,
+		"/metrics": http.StatusOK,
+	} {
+		t.Run(path, func(t *testing.T) {
+			if got := get(metaMux, path).Code; got != want {
+				t.Fatalf("meta mux status = %d; want %d", got, want)
 			}
-
-			appResp := httptest.NewRecorder()
-			appMux.ServeHTTP(appResp, httptest.NewRequest(http.MethodGet, tt.path, nil))
-			if appResp.Code != http.StatusNotFound {
-				t.Fatalf("app mux status = %d; want %d", appResp.Code, http.StatusNotFound)
+			if got := get(appMux, path).Code; got != http.StatusNotFound {
+				t.Fatalf("app mux status = %d; want %d", got, http.StatusNotFound)
 			}
 		})
 	}
 }
 
-func TestManagementAuthProtectsConfiguredRoutes(t *testing.T) {
-	cfg := testConfig()
-	cfg.Meta.AuthToken = "secret-token"
-	metaMux := MetaMux(cfg)
+func TestReadyzFlipsWithReadinessAndDependencies(t *testing.T) {
+	failing := deps.NewFunc("redis", func(context.Context) error { return io.ErrUnexpectedEOF }, nil)
+	d := testDeps(func(d *Deps) { d.Dependencies = deps.NewRegistry(d.Logger, failing) })
+	d.Readiness.Ready()
+
+	if got := get(MetaMux(d), "/readyz").Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("readyz with a failing dependency = %d; want 503", got)
+	}
+
+	healthy := testDeps()
+	healthy.Readiness.Ready()
+	if got := get(MetaMux(healthy), "/readyz").Code; got != http.StatusOK {
+		t.Fatalf("readyz with no dependencies = %d; want 200", got)
+	}
+}
+
+func TestManagementAuth(t *testing.T) {
+	d := testDeps(func(d *Deps) {
+		d.Config.Meta.AuthToken = "secret-token-1234"
+		d.Config.Meta.UIEnabled = true
+	})
+	d.Readiness.Ready()
+	metaMux := MetaMux(d)
 
 	tests := []struct {
 		name   string
 		path   string
-		want   int
 		header string
+		want   int
 	}{
-		{name: "healthz stays open", path: "/healthz", want: http.StatusOK},
-		{name: "readyz requires auth", path: "/readyz", want: http.StatusUnauthorized},
-		{name: "version requires auth", path: "/version", want: http.StatusUnauthorized},
-		{name: "metrics requires auth", path: "/metrics", want: http.StatusUnauthorized},
-		{name: "authorized readyz", path: "/readyz", want: http.StatusServiceUnavailable, header: "Bearer secret-token"},
-		{name: "authorized version", path: "/version", want: http.StatusOK, header: "Bearer secret-token"},
-		{name: "authorized metrics", path: "/metrics", want: http.StatusOK, header: "Bearer secret-token"},
+		{"healthz stays open", "/healthz", "", http.StatusOK},
+		{"readyz stays open for probes", "/readyz", "", http.StatusOK},
+		{"version requires auth", "/version", "", http.StatusUnauthorized},
+		{"metrics requires auth", "/metrics", "", http.StatusUnauthorized},
+		{"status requires auth", "/status", "", http.StatusUnauthorized},
+		{"wrong token", "/metrics", "Bearer nope", http.StatusUnauthorized},
+		{"authorized version", "/version", "Bearer secret-token-1234", http.StatusOK},
+		{"authorized metrics", "/metrics", "Bearer secret-token-1234", http.StatusOK},
+		{"authorized status", "/status", "Bearer secret-token-1234", http.StatusOK},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			if tt.header != "" {
-				req.Header.Set("Authorization", tt.header)
-			}
-
-			resp := httptest.NewRecorder()
-			metaMux.ServeHTTP(resp, req)
-			if resp.Code != tt.want {
-				t.Fatalf("meta mux status = %d; want %d", resp.Code, tt.want)
+			if got := get(metaMux, tt.path, "Authorization", tt.header).Code; got != tt.want {
+				t.Fatalf("status = %d; want %d", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestAppRoutesAreNotMountedOnMetaMux(t *testing.T) {
-	cfg := testConfig()
-	metaMux := MetaMux(cfg)
-	appMux := AppMux(cfg)
+func TestMetaUIToggle(t *testing.T) {
+	on := testDeps(func(d *Deps) { d.Config.Meta.UIEnabled = true })
+	off := testDeps()
 
-	appResp := httptest.NewRecorder()
-	appMux.ServeHTTP(appResp, httptest.NewRequest(http.MethodGet, "/", nil))
-	if appResp.Code != http.StatusOK {
-		t.Fatalf("app mux status = %d; want %d", appResp.Code, http.StatusOK)
+	if got := get(MetaMux(on), "/status").Code; got != http.StatusOK {
+		t.Errorf("/status with META_UI = %d; want 200", got)
+	}
+	if got := get(MetaMux(on), "/static/js/htmx.min.js").Code; got != http.StatusOK {
+		t.Errorf("/static htmx with META_UI = %d; want 200", got)
+	}
+	for _, path := range []string{"/status", "/status/dependencies", "/static/js/htmx.min.js"} {
+		if got := get(MetaMux(off), path).Code; got != http.StatusNotFound {
+			t.Errorf("%s without META_UI = %d; want 404", path, got)
+		}
+	}
+}
+
+func TestAppUIToggle(t *testing.T) {
+	on := AppMux(testDeps())
+	off := AppMux(testDeps(func(d *Deps) { d.Config.UIEnabled = false }))
+
+	for _, path := range []string{"/", "/ui/greeting?name=Ada", "/static/css/app.css"} {
+		if got := get(on, path).Code; got != http.StatusOK {
+			t.Errorf("%s with UI = %d; want 200", path, got)
+		}
+		if got := get(off, path).Code; got != http.StatusNotFound {
+			t.Errorf("%s without UI = %d; want 404", path, got)
+		}
 	}
 
-	metaResp := httptest.NewRecorder()
-	metaMux.ServeHTTP(metaResp, httptest.NewRequest(http.MethodGet, "/", nil))
-	if metaResp.Code != http.StatusNotFound {
-		t.Fatalf("meta mux status = %d; want %d", metaResp.Code, http.StatusNotFound)
+	// The API stays available either way.
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/reference/echo", strings.NewReader(`{"message":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	off.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("echo without UI = %d; want 200", rr.Code)
+	}
+}
+
+func TestGreetingFragmentEscapesInput(t *testing.T) {
+	rr := get(AppMux(testDeps()), "/ui/greeting?name=%3Cscript%3Ealert(1)%3C/script%3E")
+	body := rr.Body.String()
+	if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;") {
+		t.Fatalf("greeting body = %q; want escaped output", body)
+	}
+	if strings.Contains(body, "<html") {
+		t.Fatalf("greeting should be a fragment, got %q", body)
+	}
+}
+
+func TestStaticDoesNotListDirectories(t *testing.T) {
+	appMux := AppMux(testDeps())
+	for _, path := range []string{"/static/", "/static/js/", "/static/css"} {
+		if got := get(appMux, path).Code; got == http.StatusOK {
+			t.Errorf("%s = 200; directory listings must be disabled", path)
+		}
+	}
+	rr := get(appMux, "/static/js/htmx.min.js")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("htmx status = %d; want 200", rr.Code)
+	}
+	if cc := rr.Header().Get("Cache-Control"); strings.Contains(cc, "immutable") {
+		t.Errorf("Cache-Control = %q; assets are not content-hashed so must not be immutable", cc)
+	}
+}
+
+func TestSecurityHeadersOnAllResponses(t *testing.T) {
+	d := testDeps()
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"app page":      get(AppMux(d), "/"),
+		"app not found": get(AppMux(d), "/nope"),
+		"api not found": get(AppMux(d), "/api/nope"),
+		"meta":          get(MetaMux(d), "/healthz"),
+	} {
+		if rr.Header().Get("Content-Security-Policy") == "" || rr.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: security headers missing: %v", name, rr.Header())
+		}
+	}
+}
+
+func TestAppRoutesAreNotMountedOnMetaMux(t *testing.T) {
+	d := testDeps()
+	if got := get(AppMux(d), "/").Code; got != http.StatusOK {
+		t.Fatalf("app mux status = %d; want 200", got)
+	}
+	if got := get(MetaMux(d), "/").Code; got != http.StatusNotFound {
+		t.Fatalf("meta mux status = %d; want 404", got)
 	}
 }
 
 func TestReferenceAPIEndpoint(t *testing.T) {
-	cfg := testConfig()
-	appMux := AppMux(cfg)
-
 	req := httptest.NewRequest(http.MethodPost, "/api/reference/echo", strings.NewReader(`{"message":"hello"}`))
 	req.Header.Set("Content-Type", "application/json")
-
-	resp := httptest.NewRecorder()
-	appMux.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status = %d; want %d", resp.Code, http.StatusOK)
+	rr := httptest.NewRecorder()
+	AppMux(testDeps()).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d; want 200", rr.Code)
 	}
 }
 
-func testConfig() *config.Config {
-	return &config.Config{
-		Env:    config.EnvironmentDevelopment,
-		Web:    config.ServerConfig{TraceName: "test-app"},
-		Meta:   config.MetaServerConfig{ServerConfig: config.ServerConfig{TraceName: "test-meta"}},
-		Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+// TestMetricsUseMatchedRoutePattern guards against middleware that wraps the
+// mux hiding r.Pattern: http.TimeoutHandler clones the request, so without
+// ResolveRoute every app route was recorded as "unmatched".
+func TestMetricsUseMatchedRoutePattern(t *testing.T) {
+	app := AppMux(testDeps())
+	get(app, "/")
+	get(app, "/definitely/not/a/route")
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	routes := map[string]bool{}
+	for _, family := range families {
+		if family.GetName() != "http_requests_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "route" {
+					routes[label.GetValue()] = true
+				}
+			}
+		}
+	}
+	if !routes["GET /{$}"] {
+		t.Errorf("routes recorded = %v; want the matched pattern %q", routes, "GET /{$}")
+	}
+	if !routes["unmatched"] {
+		t.Errorf("routes recorded = %v; want unknown paths bucketed as unmatched", routes)
+	}
+}
+
+func TestChainFirstMiddlewareIsOutermost(t *testing.T) {
+	var order []string
+	mark := func(name string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				order = append(order, name)
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	h := chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { order = append(order, "handler") }),
+		mark("first"), mark("second"))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if got := strings.Join(order, ","); got != "first,second,handler" {
+		t.Fatalf("order = %q; want first,second,handler", got)
+	}
+}
+
+func TestPanickingRouteStillGetsHeadersAndALogLine(t *testing.T) {
+	var logs bytes.Buffer
+	d := testDeps(func(d *Deps) { d.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	rr := get(appChain(d, mux), "/boom")
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d; want 500", rr.Code)
+	}
+	if rr.Header().Get("Content-Security-Policy") == "" || rr.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("500 response is missing security headers: %v", rr.Header())
+	}
+	if !strings.Contains(logs.String(), "panic recovered") || !strings.Contains(logs.String(), "stack=") {
+		t.Errorf("logs = %q; want a panic line with a stack trace", logs.String())
+	}
+	if !strings.Contains(logs.String(), "request completed") || !strings.Contains(logs.String(), "status=500") {
+		t.Errorf("logs = %q; want a request log line with status 500", logs.String())
 	}
 }

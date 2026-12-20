@@ -1,0 +1,8 @@
+version: "2"
+linters:
+  exclusions:
+    rules:
+      # Unchecked Close() on response bodies and listeners is idiomatic in tests.
+      - path: _test\.go
+        linters:
+          - errcheck
