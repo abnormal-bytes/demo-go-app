@@ -9,7 +9,7 @@ make run                          # app on :8080, management on 127.0.0.1:8081, 
 make run DEPENDENCIES=postgres    # also starts a dev Postgres, migrates it, and requires it for readiness
 ```
 
-Prerequisites: Go 1.26, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1001`), Docker (for Postgres and image builds), Helm (for the chart).
+Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1001`), Docker (for Postgres and image builds), Helm (for the chart).
 
 ## What you get
 

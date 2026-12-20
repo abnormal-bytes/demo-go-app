@@ -6,7 +6,7 @@ BIN_DIR := ./bin
 BINARY := $(BIN_DIR)/web
 PORT ?= 8080
 GOCACHE ?= /tmp/go-build
-GO_TOOLCHAIN ?= go1.26.12
+GO_TOOLCHAIN ?= go1.27.5
 
 # Pinned tool versions: bump deliberately, never @latest.
 GOSEC ?= go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0

@@ -1,6 +1,6 @@
 module github.com/abnormal-bytes/demo-go-app
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/a-h/templ v0.3.1118
