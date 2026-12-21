@@ -4,12 +4,17 @@ package router
 import (
 	"log/slog"
 	"net/http"
-	"time"
 
+	// >>> postgres
+	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/counters"
+	// <<< postgres
+	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/identity"
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/pages"
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/referenceapi"
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	m "github.com/abnormal-bytes/demo-go-app/cmd/web/middleware"
+	"github.com/abnormal-bytes/demo-go-app/internal/api"
+	"github.com/abnormal-bytes/demo-go-app/internal/auth"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
 	"github.com/abnormal-bytes/demo-go-app/internal/deps"
 	"github.com/abnormal-bytes/demo-go-app/internal/ui"
@@ -24,6 +29,13 @@ type Deps struct {
 	Logger       *slog.Logger
 	Readiness    *systems.Readiness
 	Dependencies *deps.Registry
+
+	// Optional pieces, nil when not enabled. Routes that need one are only mounted when it is set.
+	Auth        *auth.Verifier   // OIDC_ISSUER
+	RateLimiter *api.RateLimiter // RATE_LIMIT_REQUESTS > 0
+	// >>> postgres
+	Counters *counters.Handlers // DEPENDENCIES includes postgres
+	// <<< postgres
 }
 
 // AppMux serves the public application.
@@ -31,9 +43,26 @@ func AppMux(d Deps) http.Handler {
 	cfg := d.Config
 	mux := http.NewServeMux()
 
-	// Routes. Add service handlers here.
+	// Routes. Add service handlers here. API routes go through `limited` (the
+	// optional per-client rate limit). Routes that need a signed-in caller also go
+	// through `authenticated`, applied per route so pages and probes stay open
+	// even while the identity provider is unreachable.
+	limited := m.RateLimit(d.RateLimiter, cfg.RateLimit.Window, m.ClientIPPolicy{TrustedProxies: cfg.TrustedProxyCIDRs})
+
 	referenceHandlers := referenceapi.New()
-	mux.Handle("POST /api/reference/echo", m.RequireJSONContentType()(http.HandlerFunc(referenceHandlers.Echo)))
+	mux.Handle("POST /api/reference/echo", limited(m.RequireJSONContentType()(http.HandlerFunc(referenceHandlers.Echo))))
+
+	// >>> postgres
+	if d.Counters != nil {
+		mux.Handle("GET /api/reference/counters/{name}", limited(http.HandlerFunc(d.Counters.Get)))
+		mux.Handle("POST /api/reference/counters/{name}/increment", limited(http.HandlerFunc(d.Counters.Increment)))
+	}
+	// <<< postgres
+
+	if d.Auth != nil {
+		authenticated := d.Auth.Middleware()
+		mux.Handle("GET /api/reference/me", limited(authenticated(http.HandlerFunc(identity.Me))))
+	}
 	mux.HandleFunc("/api/", m.APINotFound)
 
 	// Optional htmx/templ UI. Remove this block, or set UI_ENABLED=false, for an
@@ -60,8 +89,9 @@ func appChain(d Deps, mux *http.ServeMux) http.Handler {
 		m.LogRequest(d.Logger, cfg),
 		m.CommonHeaders(cfg.Env),
 		m.RecoverPanic(d.Logger),
-		m.RouteTimeout(5*time.Second),
-		m.LimitRequestBody(1<<20),
+		m.RouteTimeout(cfg.RequestTimeout),
+		m.LimitRequestBody(cfg.MaxRequestBodyBytes),
+		m.CrossOriginProtection(d.Logger, cfg.TrustedOrigins),
 	)
 }
 

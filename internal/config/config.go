@@ -8,11 +8,11 @@
 package config
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,9 +40,10 @@ const (
 
 	DefaultServiceName = "demo-go-app"
 
-	defaultSessionSecret = "dev-secret"
-	minSessionSecretLen  = 32
-	minMetaAuthTokenLen  = 16
+	defaultRequestTimeout      = 5 * time.Second
+	defaultMaxRequestBodyBytes = 1 << 20
+
+	minMetaAuthTokenLen = 16
 )
 
 var dependencyNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
@@ -85,6 +86,32 @@ type TracingConfig struct {
 	SampleRatio float64
 }
 
+// OIDCConfig turns on verification of signed identity tokens (internal/auth),
+// for services whose callers arrive with a bearer token from an identity
+// provider such as Okta or Auth0, either directly or forwarded by an auth proxy.
+// Logging users in and keeping their browser sessions is deliberately not the
+// service's job: do it at the edge (see docs/security.md). Empty Issuer turns
+// verification off.
+type OIDCConfig struct {
+	// Issuer is the identity provider's issuer URL. The provider's signing keys
+	// are found through its discovery document. It must be https outside
+	// development and test.
+	Issuer string
+	// Audience is the value tokens must carry in their aud claim: the API
+	// identifier (Auth0 "audience", an Okta authorization server audience) or,
+	// when an auth proxy forwards the ID token, the proxy's client ID.
+	Audience string
+}
+
+// RateLimitConfig limits requests per client IP to the API routes. It is
+// counted per pod, so the effective limit is Requests x replicas: it is a
+// backstop against a single noisy client, and the ingress or gateway is where a
+// real limit belongs. Zero Requests turns it off.
+type RateLimitConfig struct {
+	Requests int
+	Window   time.Duration
+}
+
 type Config struct {
 	Env         Environment
 	Debug       bool
@@ -104,8 +131,19 @@ type Config struct {
 	// ReadinessMode decides how dependencies affect /readyz: "startup" (the
 	// default) waits for them once, "continuous" re-checks on every probe.
 	ReadinessMode ReadinessMode
-	// SessionSecret is only needed by services that use internal/auth sessions.
-	SessionSecret string `json:"-"`
+	OIDC          OIDCConfig
+	RateLimit     RateLimitConfig
+	// TrustedOrigins may send cross-site requests that change state (see
+	// CSRF_TRUSTED_ORIGINS). Every other cross-site POST, PUT, PATCH and DELETE
+	// is refused.
+	TrustedOrigins []string
+
+	// RequestTimeout bounds how long a handler on the app server may run before
+	// the client gets a 503. Zero disables it (for streaming or long-running
+	// endpoints). It must be shorter than Web.WriteTimeout.
+	RequestTimeout time.Duration
+	// MaxRequestBodyBytes caps request bodies on the app server.
+	MaxRequestBodyBytes int64
 
 	ShutdownDrainDelay time.Duration
 	ShutdownTimeout    time.Duration
@@ -160,6 +198,17 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	if cfg.UIEnabled, err = env.Bool("UI_ENABLED", true); err != nil {
 		return nil, err
 	}
+	if cfg.Web.WriteTimeout, err = env.Duration("WRITE_TIMEOUT", cfg.Web.WriteTimeout, false); err != nil {
+		return nil, err
+	}
+	if cfg.RequestTimeout, err = env.Duration("REQUEST_TIMEOUT", defaultRequestTimeout, true); err != nil {
+		return nil, err
+	}
+	maxBody, err := env.Int("MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes, 1, 1<<30)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxRequestBodyBytes = int64(maxBody)
 
 	if value, ok := env.String("META_HOST"); ok {
 		if _, err := netip.ParseAddr(value); err != nil {
@@ -206,11 +255,23 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
-	if value, ok := lookup("SESSION_SECRET"); ok && value != "" {
-		cfg.SessionSecret = value
+	if value, ok := env.String("OIDC_ISSUER"); ok {
+		cfg.OIDC.Issuer = strings.TrimSpace(value)
 	}
-	if appEnv == EnvironmentDevelopment && cfg.SessionSecret == "" {
-		cfg.SessionSecret = defaultSessionSecret
+	if value, ok := env.String("OIDC_AUDIENCE"); ok {
+		cfg.OIDC.Audience = strings.TrimSpace(value)
+	}
+	if value, ok := env.String("CSRF_TRUSTED_ORIGINS"); ok {
+		if cfg.TrustedOrigins, err = parseOrigins(value); err != nil {
+			return nil, err
+		}
+	}
+
+	if cfg.RateLimit.Requests, err = env.Int("RATE_LIMIT_REQUESTS", 0, 0, 1_000_000); err != nil {
+		return nil, err
+	}
+	if cfg.RateLimit.Window, err = env.Duration("RATE_LIMIT_WINDOW", time.Minute, false); err != nil {
+		return nil, err
 	}
 
 	if cfg.Log, err = parseLogConfig(env, appEnv); err != nil {
@@ -285,6 +346,24 @@ func parseTracingConfig(env envx.Lookup) (TracingConfig, error) {
 	return cfg, nil
 }
 
+// parseOrigins reads a comma-separated list of origins (scheme://host[:port]).
+func parseOrigins(value string) ([]string, error) {
+	var origins []string
+	for _, part := range strings.Split(value, ",") {
+		origin := strings.TrimSpace(part)
+		if origin == "" {
+			continue
+		}
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return nil, fmt.Errorf("CSRF_TRUSTED_ORIGINS entry %q must look like https://app.example.com (scheme, host, optional port, nothing else)", origin)
+		}
+		origins = append(origins, u.Scheme+"://"+u.Host)
+	}
+	return origins, nil
+}
+
 // parseDependencies accepts a comma-separated list of lowercase names. "none"
 // is accepted as an explicit way to say "no dependencies".
 func parseDependencies(value string) ([]string, error) {
@@ -311,16 +390,12 @@ func parseDependencies(value string) ([]string, error) {
 }
 
 func (c *Config) validate() error {
-	if c.SessionSecret != "" && c.Env != EnvironmentDevelopment {
-		if c.SessionSecret == defaultSessionSecret {
-			return fmt.Errorf("SESSION_SECRET must not use the development default when APP_ENV=%s", c.Env)
-		}
-		if len(c.SessionSecret) < minSessionSecretLen {
-			return fmt.Errorf("SESSION_SECRET must be at least %d characters when APP_ENV=%s", minSessionSecretLen, c.Env)
-		}
-		if !hasEnoughSecretVariety(c.SessionSecret) {
-			return fmt.Errorf("SESSION_SECRET must contain enough character variety when APP_ENV=%s", c.Env)
-		}
+	if c.RequestTimeout > 0 && c.RequestTimeout >= c.Web.WriteTimeout {
+		return fmt.Errorf("REQUEST_TIMEOUT (%s) must be shorter than WRITE_TIMEOUT (%s), or the 503 cannot be written", c.RequestTimeout, c.Web.WriteTimeout)
+	}
+
+	if err := c.validateOIDC(); err != nil {
+		return err
 	}
 
 	if c.Meta.AuthToken != "" && len(c.Meta.AuthToken) < minMetaAuthTokenLen {
@@ -345,28 +420,28 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func hasEnoughSecretVariety(secret string) bool {
-	if len(secret) < minSessionSecretLen {
-		return false
+func (c *Config) validateOIDC() error {
+	oidc := c.OIDC
+	if oidc.Issuer == "" {
+		if oidc.Audience != "" {
+			return fmt.Errorf("OIDC_AUDIENCE is set but OIDC_ISSUER is not")
+		}
+		return nil
 	}
-
-	var classes int
-	if strings.ContainsAny(secret, "abcdefghijklmnopqrstuvwxyz") {
-		classes++
+	if oidc.Audience == "" {
+		return fmt.Errorf("OIDC_ISSUER requires OIDC_AUDIENCE: without it a token issued for another API would be accepted")
 	}
-	if strings.ContainsAny(secret, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-		classes++
+	u, err := url.Parse(oidc.Issuer)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("OIDC_ISSUER must be an absolute URL without a query or fragment, got %q", oidc.Issuer)
 	}
-	if strings.ContainsAny(secret, "0123456789") {
-		classes++
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && (c.Env == EnvironmentDevelopment || c.Env == EnvironmentTest):
+	default:
+		return fmt.Errorf("OIDC_ISSUER must use https (http is only allowed in development and test), got %q", oidc.Issuer)
 	}
-	if strings.ContainsAny(secret, `~!@#$%^&*()-_=+[]{};:'",.<>/?\|`) {
-		classes++
-	}
-
-	sum := sha256.Sum256([]byte(secret))
-	allSameHash := sha256.Sum256([]byte(strings.Repeat(string(secret[0]), len(secret))))
-	return classes >= 3 && sum != allSameHash
+	return nil
 }
 
 func isPublicMetaHost(host string) bool {

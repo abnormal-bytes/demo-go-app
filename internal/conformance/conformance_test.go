@@ -175,9 +175,14 @@ func TestUnsafeConfigRejection(t *testing.T) {
 		want string
 	}{
 		{
-			name: "short production session secret",
-			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": "short-secret"},
-			want: "SESSION_SECRET",
+			name: "plain http identity provider in production",
+			env:  map[string]string{"APP_ENV": "production", "OIDC_ISSUER": "http://idp.example.com", "OIDC_AUDIENCE": "api://x"},
+			want: "OIDC_ISSUER must use https",
+		},
+		{
+			name: "identity provider without an audience",
+			env:  map[string]string{"OIDC_ISSUER": "https://idp.example.com"},
+			want: "OIDC_AUDIENCE",
 		},
 		{
 			name: "public meta host needs a token",
@@ -374,7 +379,10 @@ func stopService(t *testing.T, service *serviceProcess) {
 		if err != nil {
 			t.Fatalf("service exit error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	// Longer than SHUTDOWN_TIMEOUT (10s by default): the service must finish by its
+	// own deadline. A client's spare, never-used connection can hold the server's
+	// Shutdown for up to 5s, so a shorter wait here fails at random.
+	case <-time.After(15 * time.Second):
 		_ = service.cmd.Process.Kill()
 		t.Fatal("timed out waiting for graceful shutdown")
 	}

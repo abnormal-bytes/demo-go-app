@@ -22,3 +22,17 @@ func TestRouteTimeout(t *testing.T) {
 		t.Fatalf("status = %d; want %d", rr.Code, http.StatusServiceUnavailable)
 	}
 }
+
+func TestRouteTimeoutZeroDisablesIt(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(10 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	rr := httptest.NewRecorder()
+	RouteTimeout(0)(next).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status = %d; want %d with the timeout disabled", rr.Code, http.StatusNoContent)
+	}
+}

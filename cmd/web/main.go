@@ -6,18 +6,31 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	// >>> postgres
+	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/counters"
+	// <<< postgres
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/router"
+	"github.com/abnormal-bytes/demo-go-app/internal/api"
+	"github.com/abnormal-bytes/demo-go-app/internal/auth"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
 	"github.com/abnormal-bytes/demo-go-app/internal/deps"
+	// >>> postgres
+	"github.com/abnormal-bytes/demo-go-app/internal/deps/postgres"
+	// <<< postgres
 	"github.com/abnormal-bytes/demo-go-app/internal/envx"
+	// >>> postgres
+	"github.com/abnormal-bytes/demo-go-app/internal/models"
+	// <<< postgres
 	"github.com/abnormal-bytes/demo-go-app/internal/observability"
 	"github.com/abnormal-bytes/demo-go-app/internal/version"
+	"github.com/abnormal-bytes/demo-go-app/internal/worker"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -35,10 +48,18 @@ func realMain() error {
 	}
 
 	logger := observability.NewLogger(os.Stdout, cfg.Log.Format, cfg.Log.Level, cfg.ServiceName)
+	// Libraries that log through the default logger should use the same format.
+	slog.SetDefault(logger)
 	observability.SetupPropagation()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// After the first signal, restore default handling so a second one ends the
+	// process immediately instead of waiting out the drain.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	shutdownTracing, err := observability.SetupTracing(ctx, observability.TracingOptions{
 		Exporter:    cfg.Tracing.Exporter,
@@ -77,17 +98,42 @@ func realMain() error {
 		"tracing", cfg.Tracing.Exporter,
 		"ui_enabled", cfg.UIEnabled,
 		"meta_ui_enabled", cfg.Meta.UIEnabled,
+		"oidc_issuer", cfg.OIDC.Issuer,
+		"rate_limit", cfg.RateLimit.Requests,
 	)
 
-	// Handlers that need a dependency take it from the registry here (deps.As),
-	// for example a database pool; see docs/dependencies.md.
+	// Optional pieces are built here and handed to the router, which mounts the
+	// routes that need them. Handlers that need a dependency take it from the
+	// registry (deps.As); see docs/dependencies.md.
 	// >>> postgres
-	//
-	//	if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
-	//		models, _ := models.NewModels(pg.Pool())
-	//		...pass models to the handler constructor that needs them
-	//	}
+	var counterHandlers *counters.Handlers
+	if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
+		appModels, err := models.NewModels(pg.Pool())
+		if err != nil {
+			return err
+		}
+		counterHandlers = counters.New(counters.Options{Counters: &appModels.Counters, Logger: logger})
+	}
 	// <<< postgres
+
+	// Background work that runs for the life of the process (queue consumers,
+	// schedulers) goes in workers as worker.Worker values. A worker that fails or
+	// returns early stops the service so the orchestrator restarts it; see
+	// internal/worker.
+	var workers []worker.Worker
+
+	var verifier *auth.Verifier
+	if cfg.OIDC.Issuer != "" {
+		verifier, err = auth.NewVerifier(auth.Config{Issuer: cfg.OIDC.Issuer, Audience: cfg.OIDC.Audience, Logger: logger})
+		if err != nil {
+			return err
+		}
+	}
+
+	var rateLimiter *api.RateLimiter
+	if cfg.RateLimit.Requests > 0 {
+		rateLimiter = api.NewRateLimiter(cfg.RateLimit.Requests, cfg.RateLimit.Window)
+	}
 
 	readiness := systems.NewReadiness(cfg.ReadinessMode == config.ReadinessContinuous)
 	observability.RegisterReadiness(prometheus.DefaultRegisterer, readiness.IsReady)
@@ -99,10 +145,15 @@ func realMain() error {
 		Logger:       logger,
 		Readiness:    readiness,
 		Dependencies: registry,
+		Auth:         verifier,
+		RateLimiter:  rateLimiter,
+		// >>> postgres
+		Counters: counterHandlers,
+		// <<< postgres
 	}
 
-	webServer := newServer(router.AppMux(d), cfg.Web)
-	metaServer := newServer(router.MetaMux(d), cfg.Meta.ServerConfig)
+	webServer := newServer(logger, router.AppMux(d), cfg.Web)
+	metaServer := newServer(logger, router.MetaMux(d), cfg.Meta.ServerConfig)
 
-	return run(ctx, logger, cfg, readiness, webServer, metaServer)
+	return run(ctx, logger, cfg, readiness, workers, webServer, metaServer)
 }

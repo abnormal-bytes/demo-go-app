@@ -35,8 +35,8 @@ func TestLoadDefaultsRunWithNoDependencies(t *testing.T) {
 	if cfg.Log.Format != "text" || cfg.Log.Level != slog.LevelInfo {
 		t.Errorf("Log = %+v; want text/info in development", cfg.Log)
 	}
-	if cfg.SessionSecret != defaultSessionSecret {
-		t.Errorf("SessionSecret = %q; want development default", cfg.SessionSecret)
+	if cfg.OIDC != (OIDCConfig{}) || cfg.RateLimit.Requests != 0 || len(cfg.TrustedOrigins) != 0 {
+		t.Errorf("OIDC = %+v, RateLimit = %+v, TrustedOrigins = %v; want all off by default", cfg.OIDC, cfg.RateLimit, cfg.TrustedOrigins)
 	}
 	if cfg.ShutdownDrainDelay != 0 || cfg.ShutdownTimeout != 10*time.Second {
 		t.Errorf("shutdown = %s/%s; want 0/10s", cfg.ShutdownDrainDelay, cfg.ShutdownTimeout)
@@ -54,9 +54,6 @@ func TestLoadProductionDefaults(t *testing.T) {
 	if cfg.Log.Format != "json" {
 		t.Errorf("Log.Format = %q; want json", cfg.Log.Format)
 	}
-	if cfg.SessionSecret != "" {
-		t.Errorf("SessionSecret = %q; want empty", cfg.SessionSecret)
-	}
 }
 
 func TestLoadCustomTypedValues(t *testing.T) {
@@ -71,7 +68,6 @@ func TestLoadCustomTypedValues(t *testing.T) {
 		"META_UI":                "true",
 		"TRUSTED_PROXY_CIDRS":    "10.0.0.0/8,192.168.0.0/16",
 		"DEPENDENCIES":           "postgres, Redis",
-		"SESSION_SECRET":         "Staging-secret-1234567890-extra-value",
 		"ALLOW_PUBLIC_META_HOST": "false",
 		"META_AUTH_TOKEN":        "meta-access-token",
 		"META_VERSION_MODE":      "full",
@@ -173,31 +169,34 @@ func TestLoadDependencies(t *testing.T) {
 }
 
 func TestLoadRejectsUnsafeConfig(t *testing.T) {
-	validSecret := "Production-secret-1234567890-extra-value"
-
 	tests := []struct {
 		name string
 		env  map[string]string
 		want string
 	}{
 		{
-			name: "development session secret outside development",
-			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": defaultSessionSecret},
-			want: "development default",
+			name: "issuer without an audience",
+			env:  map[string]string{"OIDC_ISSUER": "https://acme.okta.com"},
+			want: "OIDC_AUDIENCE",
 		},
 		{
-			name: "short session secret",
-			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": "short"},
-			want: "at least",
+			name: "plain http issuer in production",
+			env:  map[string]string{"APP_ENV": "production", "OIDC_ISSUER": "http://acme.okta.com", "OIDC_AUDIENCE": "x"},
+			want: "must use https",
 		},
 		{
-			name: "low variety session secret",
-			env:  map[string]string{"APP_ENV": "staging", "SESSION_SECRET": strings.Repeat("a", 40)},
-			want: "character variety",
+			name: "invalid rate limit",
+			env:  map[string]string{"RATE_LIMIT_REQUESTS": "-1"},
+			want: "RATE_LIMIT_REQUESTS",
+		},
+		{
+			name: "zero rate limit window",
+			env:  map[string]string{"RATE_LIMIT_WINDOW": "0s"},
+			want: "RATE_LIMIT_WINDOW",
 		},
 		{
 			name: "public meta host without opt in",
-			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": validSecret, "META_HOST": "0.0.0.0"},
+			env:  map[string]string{"APP_ENV": "production", "META_HOST": "0.0.0.0"},
 			want: "ALLOW_PUBLIC_META_HOST=true",
 		},
 		{
@@ -243,6 +242,10 @@ func TestLoadRejectsInvalidTypedValues(t *testing.T) {
 		{"invalid log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
 		{"invalid drain delay", map[string]string{"SHUTDOWN_DRAIN_DELAY": "-1s"}, "SHUTDOWN_DRAIN_DELAY"},
 		{"zero shutdown timeout", map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, "SHUTDOWN_TIMEOUT"},
+		{"invalid request timeout", map[string]string{"REQUEST_TIMEOUT": "soon"}, "REQUEST_TIMEOUT"},
+		{"request timeout not below write timeout", map[string]string{"REQUEST_TIMEOUT": "10s"}, "REQUEST_TIMEOUT"},
+		{"zero write timeout", map[string]string{"WRITE_TIMEOUT": "0s"}, "WRITE_TIMEOUT"},
+		{"body limit below one byte", map[string]string{"MAX_REQUEST_BODY_BYTES": "0"}, "MAX_REQUEST_BODY_BYTES"},
 	}
 
 	for _, tt := range tests {
@@ -329,5 +332,83 @@ func TestLoadReadinessMode(t *testing.T) {
 				t.Fatalf("ReadinessMode = %q; want %q", cfg.ReadinessMode, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadRequestLimits(t *testing.T) {
+	cfg, err := Load(envLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RequestTimeout != 5*time.Second || cfg.MaxRequestBodyBytes != 1<<20 || cfg.Web.WriteTimeout != 10*time.Second {
+		t.Errorf("defaults = %s/%d/%s; want 5s/1MiB/10s", cfg.RequestTimeout, cfg.MaxRequestBodyBytes, cfg.Web.WriteTimeout)
+	}
+
+	cfg, err = Load(envLookup(map[string]string{
+		"WRITE_TIMEOUT": "40s", "REQUEST_TIMEOUT": "30s", "MAX_REQUEST_BODY_BYTES": "5242880",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RequestTimeout != 30*time.Second || cfg.MaxRequestBodyBytes != 5<<20 || cfg.Web.WriteTimeout != 40*time.Second {
+		t.Errorf("overrides = %s/%d/%s", cfg.RequestTimeout, cfg.MaxRequestBodyBytes, cfg.Web.WriteTimeout)
+	}
+
+	cfg, err = Load(envLookup(map[string]string{"REQUEST_TIMEOUT": "0s"}))
+	if err != nil || cfg.RequestTimeout != 0 {
+		t.Fatalf("REQUEST_TIMEOUT=0s = %v, %v; want the timeout disabled", cfg.RequestTimeout, err)
+	}
+}
+
+func TestLoadOIDCRateLimitAndTrustedOrigins(t *testing.T) {
+	cfg, err := Load(envLookup(map[string]string{
+		"APP_ENV":     "production",
+		"OIDC_ISSUER": "https://acme.okta.com/oauth2/default", "OIDC_AUDIENCE": "api://orders",
+		"RATE_LIMIT_REQUESTS": "120", "RATE_LIMIT_WINDOW": "30s",
+		"CSRF_TRUSTED_ORIGINS": " https://app.example.com, https://admin.example.com:8443/ ,",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OIDC != (OIDCConfig{Issuer: "https://acme.okta.com/oauth2/default", Audience: "api://orders"}) {
+		t.Errorf("OIDC = %+v", cfg.OIDC)
+	}
+	if cfg.RateLimit.Requests != 120 || cfg.RateLimit.Window != 30*time.Second {
+		t.Errorf("RateLimit = %+v", cfg.RateLimit)
+	}
+	if want := []string{"https://app.example.com", "https://admin.example.com:8443"}; !reflect.DeepEqual(cfg.TrustedOrigins, want) {
+		t.Errorf("TrustedOrigins = %v; want %v", cfg.TrustedOrigins, want)
+	}
+
+	if _, err := Load(envLookup(map[string]string{"OIDC_ISSUER": "http://localhost:9000", "OIDC_AUDIENCE": "x"})); err != nil {
+		t.Errorf("an http issuer in development = %v; want allowed", err)
+	}
+}
+
+func TestLoadRejectsMalformedAuthAndLimitSettings(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"RATE_LIMIT_REQUESTS": "many"}, "RATE_LIMIT_REQUESTS"},
+		{map[string]string{"RATE_LIMIT_WINDOW": "0s"}, "RATE_LIMIT_WINDOW"},
+		{map[string]string{"OIDC_ISSUER": "https://acme.okta.com"}, "OIDC_AUDIENCE"},
+		{map[string]string{"OIDC_AUDIENCE": "api://orders"}, "OIDC_ISSUER"},
+		{map[string]string{"OIDC_ISSUER": "not a url", "OIDC_AUDIENCE": "x"}, "OIDC_ISSUER"},
+		{map[string]string{"OIDC_ISSUER": "https://acme.okta.com/?x=1", "OIDC_AUDIENCE": "x"}, "OIDC_ISSUER"},
+		{map[string]string{"APP_ENV": "production", "OIDC_ISSUER": "http://acme.okta.com", "OIDC_AUDIENCE": "x"}, "https"},
+		{map[string]string{"CSRF_TRUSTED_ORIGINS": "app.example.com"}, "CSRF_TRUSTED_ORIGINS"},
+		{map[string]string{"CSRF_TRUSTED_ORIGINS": "https://app.example.com/path"}, "CSRF_TRUSTED_ORIGINS"},
+		{map[string]string{"CSRF_TRUSTED_ORIGINS": "ftp://app.example.com"}, "CSRF_TRUSTED_ORIGINS"},
+	} {
+		if _, err := Load(envLookup(tc.env)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Load(%v) error = %v; want it to mention %s", tc.env, err, tc.want)
+		}
+	}
+}
+
+func TestServerAddr(t *testing.T) {
+	if got := (ServerConfig{Host: "::1", Port: 8080}).Addr(); got != "[::1]:8080" {
+		t.Fatalf("Addr() = %q", got)
 	}
 }

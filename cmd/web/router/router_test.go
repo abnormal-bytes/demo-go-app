@@ -19,7 +19,7 @@ import (
 )
 
 func testDeps(mutate ...func(*Deps)) Deps {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.DiscardHandler)
 	d := Deps{
 		Config: &config.Config{
 			Env:       config.EnvironmentDevelopment,
@@ -358,5 +358,21 @@ func TestPanickingRouteStillGetsHeadersAndALogLine(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "request completed") || !strings.Contains(logs.String(), "status=500") {
 		t.Errorf("logs = %q; want a request log line with status 500", logs.String())
+	}
+}
+
+func TestAppMuxAppliesConfiguredRequestLimits(t *testing.T) {
+	d := testDeps(func(d *Deps) {
+		d.Config.RequestTimeout = 0
+		d.Config.MaxRequestBodyBytes = 16
+	})
+	body := `{"message":"` + strings.Repeat("x", 64) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/reference/echo", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	AppMux(d).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d; want %d for a body over MaxRequestBodyBytes", rr.Code, http.StatusRequestEntityTooLarge)
 	}
 }
