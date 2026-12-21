@@ -41,22 +41,26 @@ func DecodeJSON(r *http.Request, dst any) error {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
 		switch {
 		case errors.Is(err, io.EOF):
 			return ErrBodyRequired
+		case errors.As(err, &maxBytesErr):
+			return ErrBodyTooLarge
+		// encoding/json has no typed error for unknown fields.
 		case strings.HasPrefix(err.Error(), "json: unknown field "):
 			field := strings.TrimPrefix(err.Error(), "json: unknown field ")
 			return fmt.Errorf("%w %s", ErrUnknownField, field)
-		case strings.Contains(err.Error(), "http: request body too large"):
-			return ErrBodyTooLarge
 		default:
 			return ErrMalformedJSON
 		}
 	}
 
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return ErrMalformedJSON
+	// Anything after the first document, even another valid one, is rejected.
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return ErrBodyTooLarge
 		}
 		return ErrMalformedJSON
 	}

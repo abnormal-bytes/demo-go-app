@@ -156,10 +156,16 @@ func (r *Registry) Names() []string {
 
 // Check probes every dependency concurrently, each bounded by its own timeout.
 // Results are cached briefly so probe storms do not hammer the backends.
+//
+// Checks are shared between callers (probes, the status page, Prometheus), so
+// they do not stop when one caller gives up: a client that disconnects must not
+// leave a spurious "down" in the cache for everyone else. Each check is still
+// bounded by the registry's own timeout.
 func (r *Registry) Check(ctx context.Context) Report {
 	if len(r.items) == 0 {
 		return Report{}
 	}
+	checkCtx := context.WithoutCancel(ctx)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -174,7 +180,7 @@ func (r *Registry) Check(ctx context.Context) Report {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = r.checkOne(ctx, item)
+			results[i] = r.checkOne(checkCtx, item)
 		}()
 	}
 	wg.Wait()

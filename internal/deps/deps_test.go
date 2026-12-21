@@ -3,7 +3,6 @@ package deps
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -14,7 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func okDep(name string) Dependency {
 	return NewFunc(name, func(context.Context) error { return nil }, nil)
@@ -256,5 +255,17 @@ func TestIsLocalHost(t *testing.T) {
 		if got := IsLocalHost(host); got != want {
 			t.Errorf("IsLocalHost(%q) = %v; want %v", host, got, want)
 		}
+	}
+}
+
+// A caller that gives up (a probe whose client disconnected) must not turn the
+// shared, cached result into "down" for everyone else.
+func TestCheckIgnoresCallerCancellation(t *testing.T) {
+	registry := NewRegistry(testLogger(), NewFunc("db", func(ctx context.Context) error { return ctx.Err() }, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if report := registry.Check(ctx); !report.Ready() {
+		t.Fatalf("report = %+v; want ready: the caller's cancellation is not the dependency's failure", report)
 	}
 }

@@ -83,3 +83,28 @@ func TestIntegrationUniqueViolationClassifiedAsConflict(t *testing.T) {
 		t.Fatalf("ErrorKindOf(err) = %q; want %q", ErrorKindOf(ClassifyError(err)), ErrorKindConflict)
 	}
 }
+
+func TestIntegrationIncrementExistingNeverCreatesRows(t *testing.T) {
+	pool := testIntegrationPool(t)
+	models, err := NewModels(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	if _, err := models.Counters.IncrementExisting(ctx, "does-not-exist-"+t.Name()); ErrorKindOf(err) != ErrorKindNotFound {
+		t.Fatalf("IncrementExisting() on a missing counter = %v; want not found", err)
+	}
+	if _, err := models.Counters.Get(ctx, "does-not-exist-"+t.Name()); ErrorKindOf(err) != ErrorKindNotFound {
+		t.Fatalf("the missing counter was created: %v", err)
+	}
+
+	base, err := models.Counters.Increment(ctx, "existing-counter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := models.Counters.IncrementExisting(ctx, "existing-counter")
+	if err != nil || next.Value != base.Value+1 {
+		t.Fatalf("IncrementExisting() = %+v, %v; want value %d", next, err, base.Value+1)
+	}
+}
