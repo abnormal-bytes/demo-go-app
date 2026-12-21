@@ -29,10 +29,12 @@ type Options struct {
 // drops them.
 var prune = map[string][]string{
 	"postgres": {
-		"internal/db/", "internal/models/", "internal/deps/postgres/", "cmd/migrate/", "terraform/",
+		"internal/db/", "internal/models/", "internal/deps/postgres/", "internal/auth/pgstore/", "cmd/migrate/", "terraform/",
+		"cmd/web/handlers/counters/", "cmd/web/router/router_counters_test.go", "internal/conformance/postgres_test.go",
 		"charts/" + templateName + "/templates/migration-job.yaml",
 		"charts/" + templateName + "/ci/with-postgres-values.yaml",
 		"charts/" + templateName + "/ci/cloudsql-iam-values.yaml",
+		"charts/" + templateName + "/ci/egress-values.yaml",
 		"docs/database.md", "docs/provisioning.md",
 	},
 	"infra":         {"tools/docker/"},

@@ -1,4 +1,4 @@
-FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS base
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS base
 
 WORKDIR /src
 
@@ -18,16 +18,20 @@ COPY . .
 FROM source AS generated
 RUN make generate
 
+# The race detector needs cgo, hence a C toolchain in the test stages only.
 FROM generated AS test
+RUN apk add --no-cache gcc musl-dev
 RUN make test
 
 FROM generated AS verify
+RUN apk add --no-cache gcc musl-dev
 RUN make verify
 
 FROM generated AS build-artifact
 RUN mkdir -p /out
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+ARG VERSION=0.0.0-dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 ARG BUILD_TARGETS="./cmd/web"
@@ -35,12 +39,12 @@ ARG BUILD_TARGETS="./cmd/web"
 ARG BUILD_TARGETS="./cmd/web ./cmd/migrate"
 # <<< postgres
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false \
-	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
+	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Version=${VERSION} -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
 	-o /out/ ${BUILD_TARGETS}
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
-ARG VERSION=dev
+ARG VERSION=0.0.0-dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 

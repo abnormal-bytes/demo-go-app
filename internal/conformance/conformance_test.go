@@ -176,8 +176,8 @@ func TestUnsafeConfigRejection(t *testing.T) {
 	}{
 		{
 			name: "short production session secret",
-			env:  map[string]string{"APP_ENV": "production", "SESSION_SECRET": "short-secret"},
-			want: "SESSION_SECRET",
+			env:  map[string]string{"APP_ENV": "production", "SESSIONS_ENABLED": "true", "SESSION_STORE": "memory"},
+			want: "SESSION_STORE=memory",
 		},
 		{
 			name: "public meta host needs a token",

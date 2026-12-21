@@ -2,7 +2,6 @@ package systems
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,7 @@ type fakeChecker struct{ report deps.Report }
 
 func (f fakeChecker) Check(context.Context) deps.Report { return f.report }
 
-func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func serve(h http.HandlerFunc, path string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()

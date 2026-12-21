@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,7 +28,11 @@ func WithTransaction(ctx context.Context, pool *pgxpool.Pool, fn func(Models) er
 		return ClassifyError(err)
 	}
 	defer func() {
-		_ = tx.Rollback(ctx)
+		// Roll back even when ctx was cancelled (the usual reason fn failed):
+		// otherwise the connection is only reclaimed once the pool notices.
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
 	}()
 
 	models, err := NewModels(tx)

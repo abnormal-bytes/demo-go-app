@@ -32,7 +32,7 @@ Every declared dependency is **required** at startup. Only declare what the serv
 
 ## Adding a dependency
 
-`make clone DEPS=redis,rabbitmq` writes Redis and RabbitMQ for you (factory, tests, registration, a docker compose service, `make run` settings), and `internal/deps/<name>` is then ordinary code you own. For anything else, three steps.
+`make clone DEPS=redis,rabbitmq` writes Redis and RabbitMQ for you (factory, tests, registration, a docker compose service, `make run` settings; for Redis also a session store, `internal/auth/redisstore`, used with `SESSION_STORE=redis`), and `internal/deps/<name>` is then ordinary code you own. For anything else, three steps.
 
 **1. Write a factory** in `internal/deps/<name>/`. Read your own env vars through `env.Lookup`, validate eagerly, build the client lazily. For any client with a ping, `deps.NewFunc` is all you need:
 

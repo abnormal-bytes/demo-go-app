@@ -18,6 +18,7 @@ Structured `slog`, one JSON object per line outside development (`LOG_FORMAT=tex
 - `trace_id` and `span_id` appear only when tracing is on. Paste the `trace_id` into your tracing backend to jump from a log line to the trace.
 - Panics log `panic recovered` with the stack and request ID, then the request still gets its normal line with `status=500`.
 - `/healthz`, `/readyz` and `/metrics` are not logged (the meta server has no request logging), and `/static/` is skipped.
+- The `http.Server`'s own errors and anything that logs through `slog.Default()` use the same structured format.
 
 In your own handlers, take a `*slog.Logger` in the constructor and use `logger.InfoContext(ctx, ...)`.
 
@@ -103,6 +104,10 @@ client := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport), 
 Postgres query spans are not included. If you want them, add `github.com/exaring/otelpgx` as a tracer on the pool config in `internal/deps/postgres`.
 <!-- <<< postgres -->
 
+## Alerts
+
+The chart can ship a first set of alert rules: `metrics.prometheusRule.enabled: true` (needs the Prometheus Operator and the ServiceMonitor). They cover the 5xx ratio (`errorRatio`, default 5%), p99 latency (`latencySeconds`, default 1s), any recovered panic, `dependency_up == 0` for 5 minutes, and no pod ready for 10 minutes. Add routing labels with `alertLabels`. The thresholds are generic: tune them to your service's SLOs.
+
 ## Not included
 
-Alert rules, dashboards and SLOs are service-specific. Start from the queries above. A sensible first set of alerts: error ratio over a threshold, p95 latency over a threshold, `app_ready == 0` or `dependency_up == 0` for several minutes, and any `http_panics_total` increase.
+Dashboards and SLO definitions are service-specific. Start from the queries above.

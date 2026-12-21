@@ -8,12 +8,12 @@
 package config
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,9 +40,10 @@ const (
 
 	DefaultServiceName = "demo-go-app"
 
-	defaultSessionSecret = "dev-secret"
-	minSessionSecretLen  = 32
-	minMetaAuthTokenLen  = 16
+	defaultRequestTimeout      = 5 * time.Second
+	defaultMaxRequestBodyBytes = 1 << 20
+
+	minMetaAuthTokenLen = 16
 )
 
 var dependencyNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
@@ -85,6 +86,30 @@ type TracingConfig struct {
 	SampleRatio float64
 }
 
+// SessionsConfig controls server-side browser sessions (internal/auth). They are
+// off unless SESSIONS_ENABLED is set, and a service that uses them names where
+// they are stored.
+type SessionsConfig struct {
+	Enabled bool
+	// Store is "postgres", "redis" (each also needs to be in DEPENDENCIES) or
+	// "memory" (development and test only: sessions vanish on restart and are
+	// not shared between replicas).
+	Store           string
+	IdleTimeout     time.Duration
+	AbsoluteTimeout time.Duration
+	// CleanupInterval is how often expired sessions are deleted from the store.
+	CleanupInterval time.Duration
+}
+
+// RateLimitConfig limits requests per client IP to the API routes. It is
+// counted per pod, so the effective limit is Requests x replicas: it is a
+// backstop against a single noisy client, and the ingress or gateway is where a
+// real limit belongs. Zero Requests turns it off.
+type RateLimitConfig struct {
+	Requests int
+	Window   time.Duration
+}
+
 type Config struct {
 	Env         Environment
 	Debug       bool
@@ -104,8 +129,15 @@ type Config struct {
 	// ReadinessMode decides how dependencies affect /readyz: "startup" (the
 	// default) waits for them once, "continuous" re-checks on every probe.
 	ReadinessMode ReadinessMode
-	// SessionSecret is only needed by services that use internal/auth sessions.
-	SessionSecret string `json:"-"`
+	Sessions      SessionsConfig
+	RateLimit     RateLimitConfig
+
+	// RequestTimeout bounds how long a handler on the app server may run before
+	// the client gets a 503. Zero disables it (for streaming or long-running
+	// endpoints). It must be shorter than Web.WriteTimeout.
+	RequestTimeout time.Duration
+	// MaxRequestBodyBytes caps request bodies on the app server.
+	MaxRequestBodyBytes int64
 
 	ShutdownDrainDelay time.Duration
 	ShutdownTimeout    time.Duration
@@ -160,6 +192,17 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	if cfg.UIEnabled, err = env.Bool("UI_ENABLED", true); err != nil {
 		return nil, err
 	}
+	if cfg.Web.WriteTimeout, err = env.Duration("WRITE_TIMEOUT", cfg.Web.WriteTimeout, false); err != nil {
+		return nil, err
+	}
+	if cfg.RequestTimeout, err = env.Duration("REQUEST_TIMEOUT", defaultRequestTimeout, true); err != nil {
+		return nil, err
+	}
+	maxBody, err := env.Int("MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes, 1, 1<<30)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxRequestBodyBytes = int64(maxBody)
 
 	if value, ok := env.String("META_HOST"); ok {
 		if _, err := netip.ParseAddr(value); err != nil {
@@ -206,11 +249,15 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
-	if value, ok := lookup("SESSION_SECRET"); ok && value != "" {
-		cfg.SessionSecret = value
+	if cfg.Sessions, err = parseSessionsConfig(env); err != nil {
+		return nil, err
 	}
-	if appEnv == EnvironmentDevelopment && cfg.SessionSecret == "" {
-		cfg.SessionSecret = defaultSessionSecret
+
+	if cfg.RateLimit.Requests, err = env.Int("RATE_LIMIT_REQUESTS", 0, 0, 1_000_000); err != nil {
+		return nil, err
+	}
+	if cfg.RateLimit.Window, err = env.Duration("RATE_LIMIT_WINDOW", time.Minute, false); err != nil {
+		return nil, err
 	}
 
 	if cfg.Log, err = parseLogConfig(env, appEnv); err != nil {
@@ -285,6 +332,29 @@ func parseTracingConfig(env envx.Lookup) (TracingConfig, error) {
 	return cfg, nil
 }
 
+func parseSessionsConfig(env envx.Lookup) (SessionsConfig, error) {
+	var (
+		cfg SessionsConfig
+		err error
+	)
+	if cfg.Enabled, err = env.Bool("SESSIONS_ENABLED", false); err != nil {
+		return cfg, err
+	}
+	if value, ok := env.String("SESSION_STORE"); ok {
+		cfg.Store = strings.ToLower(value)
+	}
+	if cfg.IdleTimeout, err = env.Duration("SESSION_IDLE_TIMEOUT", 30*time.Minute, false); err != nil {
+		return cfg, err
+	}
+	if cfg.AbsoluteTimeout, err = env.Duration("SESSION_ABSOLUTE_TIMEOUT", 12*time.Hour, false); err != nil {
+		return cfg, err
+	}
+	if cfg.CleanupInterval, err = env.Duration("SESSION_CLEANUP_INTERVAL", 10*time.Minute, false); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
 // parseDependencies accepts a comma-separated list of lowercase names. "none"
 // is accepted as an explicit way to say "no dependencies".
 func parseDependencies(value string) ([]string, error) {
@@ -311,16 +381,12 @@ func parseDependencies(value string) ([]string, error) {
 }
 
 func (c *Config) validate() error {
-	if c.SessionSecret != "" && c.Env != EnvironmentDevelopment {
-		if c.SessionSecret == defaultSessionSecret {
-			return fmt.Errorf("SESSION_SECRET must not use the development default when APP_ENV=%s", c.Env)
-		}
-		if len(c.SessionSecret) < minSessionSecretLen {
-			return fmt.Errorf("SESSION_SECRET must be at least %d characters when APP_ENV=%s", minSessionSecretLen, c.Env)
-		}
-		if !hasEnoughSecretVariety(c.SessionSecret) {
-			return fmt.Errorf("SESSION_SECRET must contain enough character variety when APP_ENV=%s", c.Env)
-		}
+	if c.RequestTimeout > 0 && c.RequestTimeout >= c.Web.WriteTimeout {
+		return fmt.Errorf("REQUEST_TIMEOUT (%s) must be shorter than WRITE_TIMEOUT (%s), or the 503 cannot be written", c.RequestTimeout, c.Web.WriteTimeout)
+	}
+
+	if err := c.validateSessions(); err != nil {
+		return err
 	}
 
 	if c.Meta.AuthToken != "" && len(c.Meta.AuthToken) < minMetaAuthTokenLen {
@@ -345,28 +411,28 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func hasEnoughSecretVariety(secret string) bool {
-	if len(secret) < minSessionSecretLen {
-		return false
+func (c *Config) validateSessions() error {
+	sessions := c.Sessions
+	if !sessions.Enabled {
+		return nil
 	}
-
-	var classes int
-	if strings.ContainsAny(secret, "abcdefghijklmnopqrstuvwxyz") {
-		classes++
+	if sessions.Store == "" {
+		return fmt.Errorf("SESSIONS_ENABLED requires SESSION_STORE (postgres, redis, or memory in development and test)")
 	}
-	if strings.ContainsAny(secret, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-		classes++
+	if !dependencyNamePattern.MatchString(sessions.Store) {
+		return fmt.Errorf("SESSION_STORE contains invalid name %q", sessions.Store)
 	}
-	if strings.ContainsAny(secret, "0123456789") {
-		classes++
+	if sessions.Store == "memory" {
+		if c.Env != EnvironmentDevelopment && c.Env != EnvironmentTest {
+			return fmt.Errorf("SESSION_STORE=memory is only for development and test: sessions would be lost on restart and not shared between replicas (APP_ENV=%s)", c.Env)
+		}
+	} else if !slices.Contains(c.Dependencies, sessions.Store) {
+		return fmt.Errorf("SESSION_STORE=%s requires %s in DEPENDENCIES", sessions.Store, sessions.Store)
 	}
-	if strings.ContainsAny(secret, `~!@#$%^&*()-_=+[]{};:'",.<>/?\|`) {
-		classes++
+	if sessions.IdleTimeout > sessions.AbsoluteTimeout {
+		return fmt.Errorf("SESSION_IDLE_TIMEOUT (%s) must not be longer than SESSION_ABSOLUTE_TIMEOUT (%s)", sessions.IdleTimeout, sessions.AbsoluteTimeout)
 	}
-
-	sum := sha256.Sum256([]byte(secret))
-	allSameHash := sha256.Sum256([]byte(strings.Repeat(string(secret[0]), len(secret))))
-	return classes >= 3 && sum != allSameHash
+	return nil
 }
 
 func isPublicMetaHost(host string) bool {

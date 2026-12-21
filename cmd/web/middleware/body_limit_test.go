@@ -54,3 +54,19 @@ func TestLimitRequestBody(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitRequestBodyZeroIsNotApplied(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Errorf("ReadAll() error = %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	rr := httptest.NewRecorder()
+	LimitRequestBody(0)(next).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("any size")))
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status = %d; want %d", rr.Code, http.StatusNoContent)
+	}
+}

@@ -12,9 +12,13 @@ import (
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
 	"github.com/abnormal-bytes/demo-go-app/internal/version"
+	"github.com/abnormal-bytes/demo-go-app/internal/worker"
 )
 
-func newServer(handler http.Handler, cfg config.ServerConfig) *http.Server {
+// newServer returns a server whose own errors (TLS handshakes, malformed
+// requests, accept failures) go to logger in the service's log format rather
+// than to stderr in the standard library's plain-text one.
+func newServer(logger *slog.Logger, handler http.Handler, cfg config.ServerConfig) *http.Server {
 	return &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           handler,
@@ -22,16 +26,25 @@ func newServer(handler http.Handler, cfg config.ServerConfig) *http.Server {
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 }
 
-// run serves until ctx is cancelled (SIGINT/SIGTERM) or a server fails, then
-// shuts down in the order Kubernetes expects: report not-ready first, wait for
-// load balancers to notice (SHUTDOWN_DRAIN_DELAY), then drain in-flight requests.
-func run(ctx context.Context, logger *slog.Logger, cfg *config.Config, readiness *systems.Readiness, servers ...*http.Server) error {
+// maxHeaderBytes is well below net/http's 1 MiB default: no legitimate request
+// from a browser or an API client needs more.
+const maxHeaderBytes = 64 << 10
+
+// run serves until ctx is cancelled (SIGINT/SIGTERM) or a server or worker
+// fails, then shuts down in the order Kubernetes expects: report not-ready first,
+// wait for load balancers to notice (SHUTDOWN_DRAIN_DELAY), then drain in-flight
+// requests. Workers are told to stop as soon as shutdown begins (a consumer has
+// no load balancer to wait for) and are given the same SHUTDOWN_TIMEOUT to finish.
+func run(ctx context.Context, logger *slog.Logger, cfg *config.Config, readiness *systems.Readiness, workers []worker.Worker, servers ...*http.Server) error {
 	listeners := make([]net.Listener, 0, len(servers))
+	var listenConfig net.ListenConfig
 	for _, server := range servers {
-		ln, err := net.Listen("tcp", server.Addr)
+		ln, err := listenConfig.Listen(ctx, "tcp", server.Addr)
 		if err != nil {
 			closeListeners(logger, listeners)
 			return fmt.Errorf("listen on %s: %w", server.Addr, err)
@@ -40,6 +53,10 @@ func run(ctx context.Context, logger *slog.Logger, cfg *config.Config, readiness
 	}
 
 	readiness.Ready()
+
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	defer stopWorkers()
+	workerGroup := worker.Start(workerCtx, logger, workers...)
 
 	errCh := make(chan error, len(servers))
 	for i, server := range servers {
@@ -64,17 +81,21 @@ func run(ctx context.Context, logger *slog.Logger, cfg *config.Config, readiness
 			runErr = errors.New("server exited unexpectedly")
 		}
 		logger.Error("server failure", "error", runErr)
+	case err := <-workerGroup.Failed():
+		runErr = err
+		logger.Error("worker failure", "error", runErr)
 	}
 
 	readiness.NotReady()
+	stopWorkers()
 	if runErr == nil && cfg.ShutdownDrainDelay > 0 {
 		logger.Info("draining", "delay", cfg.ShutdownDrainDelay.String())
 		time.Sleep(cfg.ShutdownDrainDelay)
 	}
 
-	if shutdownErr := shutdownAll(cfg.ShutdownTimeout, servers); shutdownErr != nil {
+	if shutdownErr := shutdownAll(ctx, cfg.ShutdownTimeout, servers, workerGroup); shutdownErr != nil {
 		if runErr != nil {
-			return fmt.Errorf("%v; shutdown: %w", runErr, shutdownErr)
+			return fmt.Errorf("%w; shutdown: %w", runErr, shutdownErr)
 		}
 		return shutdownErr
 	}
@@ -94,8 +115,11 @@ func closeListeners(logger *slog.Logger, listeners []net.Listener) {
 	}
 }
 
-func shutdownAll(timeout time.Duration, servers []*http.Server) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// shutdownAll drains the servers within timeout. It must keep working after ctx
+// is cancelled (that cancellation is what starts the shutdown), so it takes ctx
+// only for its values.
+func shutdownAll(ctx context.Context, timeout time.Duration, servers []*http.Server, workers *worker.Group) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
 	var shutdownErr error
@@ -103,6 +127,9 @@ func shutdownAll(timeout time.Duration, servers []*http.Server) error {
 		if err := server.Shutdown(ctx); err != nil {
 			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown %s: %w", server.Addr, err))
 		}
+	}
+	if err := workers.Wait(ctx); err != nil {
+		shutdownErr = errors.Join(shutdownErr, err)
 	}
 	return shutdownErr
 }

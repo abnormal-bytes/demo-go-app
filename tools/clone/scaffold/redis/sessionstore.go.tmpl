@@ -1,0 +1,158 @@
+// Package redisstore is the Redis implementation of auth.Store (SESSION_STORE=redis),
+// created by `make clone`. Edit it freely: it is your code now.
+//
+// A session is one key holding its record as JSON, expiring on its own when the
+// session does, plus a per-user set of session IDs so "sign out everywhere" can
+// find them. Stale IDs in that set (sessions that expired or were deleted) are
+// harmless and age out with the set.
+package redisstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"{{.Module}}/internal/auth"
+	"{{.Module}}/internal/deps"
+	"{{.Module}}/internal/deps/redis"
+)
+
+const defaultPrefix = "session:"
+
+type Store struct {
+	client *goredis.Client
+	prefix string
+}
+
+var _ auth.Store = (*Store)(nil)
+
+// New keeps sessions under prefix (for example "session:") in client's database.
+func New(client *goredis.Client, prefix string) *Store {
+	return &Store{client: client, prefix: prefix}
+}
+
+// Factory builds the store from the redis dependency, for cmd/web/sessions.go.
+func Factory(registry *deps.Registry) (auth.Store, error) {
+	r, ok := deps.As[*redis.Redis](registry, redis.Name)
+	if !ok {
+		return nil, fmt.Errorf("redis is not available")
+	}
+	return New(r.Client(), defaultPrefix), nil
+}
+
+func (s *Store) key(id string) string     { return s.prefix + id }
+func (s *Store) userKey(id string) string { return s.prefix + "user:" + id }
+
+// ttl is how long a record should live: until its earlier deadline.
+func ttl(rec auth.Record, now time.Time) time.Duration {
+	deadline := rec.IdleExpiresAt
+	if rec.AbsoluteExpiresAt.Before(deadline) {
+		deadline = rec.AbsoluteExpiresAt
+	}
+	return deadline.Sub(now)
+}
+
+func (s *Store) Create(ctx context.Context, id string, rec auth.Record) error {
+	life := ttl(rec, time.Now())
+	if life <= 0 {
+		return nil // already expired: nothing to keep (and a zero or negative TTL would mean "no expiry" to Redis)
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("encode session: %w", err)
+	}
+	created, err := s.client.SetNX(ctx, s.key(id), data, life).Result()
+	if err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	if !created {
+		return fmt.Errorf("session %s already exists", id)
+	}
+	if rec.UserID != "" {
+		pipe := s.client.Pipeline()
+		pipe.SAdd(ctx, s.userKey(rec.UserID), id)
+		// The set lives as long as the longest-lived session in it: set the
+		// expiry if it has none (NX), and push it out if this session outlasts it (GT).
+		untilAbsolute := time.Until(rec.AbsoluteExpiresAt)
+		pipe.ExpireNX(ctx, s.userKey(rec.UserID), untilAbsolute)
+		pipe.ExpireGT(ctx, s.userKey(rec.UserID), untilAbsolute)
+		if _, err := pipe.Exec(ctx); err != nil {
+			return fmt.Errorf("index session by user: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) Get(ctx context.Context, id string) (auth.Record, error) {
+	data, err := s.client.Get(ctx, s.key(id)).Bytes()
+	if errors.Is(err, goredis.Nil) {
+		return auth.Record{}, auth.ErrSessionNotFound
+	}
+	if err != nil {
+		return auth.Record{}, fmt.Errorf("get session: %w", err)
+	}
+	var rec auth.Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return auth.Record{}, fmt.Errorf("decode session: %w", err)
+	}
+	return rec, nil
+}
+
+func (s *Store) Touch(ctx context.Context, id string, lastSeen, idleExpires time.Time) error {
+	rec, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	rec.LastSeenAt, rec.IdleExpiresAt = lastSeen, idleExpires
+	life := ttl(rec, time.Now())
+	if life <= 0 {
+		return s.Delete(ctx, id)
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("encode session: %w", err)
+	}
+	// XX: only if the session still exists, so a touch racing a logout cannot bring the session back.
+	updated, err := s.client.SetXX(ctx, s.key(id), data, life).Result()
+	if err != nil {
+		return fmt.Errorf("touch session: %w", err)
+	}
+	if !updated {
+		return auth.ErrSessionNotFound
+	}
+	return nil
+}
+
+func (s *Store) Delete(ctx context.Context, id string) error {
+	if err := s.client.Del(ctx, s.key(id)).Err(); err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DeleteByUser(ctx context.Context, userID string) error {
+	// An empty user ID means "anonymous", which is not a user.
+	if userID == "" {
+		return errors.New("delete sessions: user ID is required")
+	}
+	ids, err := s.client.SMembers(ctx, s.userKey(userID)).Result()
+	if err != nil {
+		return fmt.Errorf("list sessions of user: %w", err)
+	}
+	keys := make([]string, 0, len(ids)+1)
+	for _, id := range ids {
+		keys = append(keys, s.key(id))
+	}
+	keys = append(keys, s.userKey(userID))
+	if err := s.client.Del(ctx, keys...).Err(); err != nil {
+		return fmt.Errorf("delete sessions of user: %w", err)
+	}
+	return nil
+}
+
+// DeleteExpired does nothing: Redis expires sessions by itself.
+func (s *Store) DeleteExpired(context.Context, time.Time) (int64, error) { return 0, nil }

@@ -29,6 +29,10 @@ func scaffoldDep(dest string, spec Spec, dep string) error {
 		}
 	}
 
+	if err := scaffoldSessionStore(dest, spec, dep); err != nil {
+		return err
+	}
+
 	register := fmt.Sprintf("\t%s.Name: %s.Factory,\n", dep, dep)
 	importLine := fmt.Sprintf("\t\"%s/internal/deps/%s\"\n", spec.Module, dep)
 	if err := editFile(filepath.Join(dest, "cmd", "web", "dependencies.go"), func(s string) (string, error) {
@@ -64,6 +68,47 @@ func scaffoldDep(dest string, spec Spec, dep string) error {
 	}
 	return editFile(filepath.Join(dest, "Makefile"), func(s string) (string, error) {
 		return s + string(snippet), nil
+	})
+}
+
+// sessionStorePackages are the dependencies that can also hold sessions
+// (SESSION_STORE=<dep>), and the package each one's store is generated into.
+var sessionStorePackages = map[string]string{"redis": "redisstore"}
+
+// scaffoldSessionStore writes the dependency's auth.Store, if it has one, and
+// registers it in cmd/web/sessions.go.
+func scaffoldSessionStore(dest string, spec Spec, dep string) error {
+	pkg, ok := sessionStorePackages[dep]
+	if !ok {
+		return nil
+	}
+	for _, name := range []string{"sessionstore.go", "sessionstore_test.go"} {
+		body, err := render("scaffold/"+dep+"/"+name+".tmpl", spec)
+		if err != nil {
+			return err
+		}
+		target := pkg + ".go"
+		if name == "sessionstore_test.go" {
+			target = pkg + "_test.go"
+		}
+		if err := writeFile(filepath.Join(dest, "internal", "auth", pkg, target), body, 0o644); err != nil {
+			return err
+		}
+	}
+
+	importLine := fmt.Sprintf("\t\"%s/internal/auth/%s\"\n", spec.Module, pkg)
+	register := fmt.Sprintf("\t%q: %s.Factory,\n", dep, pkg)
+	return editFile(filepath.Join(dest, "cmd", "web", "sessions.go"), func(s string) (string, error) {
+		s, err := insertAfter(s, `internal/auth"`+"\n", importLine)
+		if err != nil {
+			return "", err
+		}
+		s, err = insertBeforeClose(s, "var sessionStores = map[string]func(*deps.Registry) (auth.Store, error){\n", register)
+		if err != nil {
+			return "", err
+		}
+		formatted, err := format.Source([]byte(s))
+		return string(formatted), err
 	})
 }
 

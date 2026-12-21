@@ -19,6 +19,7 @@ terraform/
   modules/app-provisioning/   reusable: this service's own cloud resources (variables, outputs and all)
   stacks/dev/                 one environment = one instance of the module: a single main.tf
   stacks/stg/
+  stacks/prod/
 ```
 
 A module is a class; a stack is an instance of it with its values written into the `module` block. Stacks have no `variables.tf`, `outputs.tf` or `*.tfvars` (the last is gitignored), so reading `stacks/stg/main.tf` tells you everything about staging. `app-provisioning` is everything at the application level: today the database, its IAM identities and grants; buckets, Pub/Sub topics and the like belong in the same module. Network, compute and the database instance are platform-controlled and are not in this repo. Each stack has its own remote state (the `gcs` backend block; set the bucket) and its own lock file. Run `terraform apply` from CI authenticated by Workload Identity Federation, not a key file.
@@ -60,7 +61,9 @@ cd terraform/stacks/dev
 terraform init && terraform apply
 ```
 
-It creates the database, two service accounts, their IAM database users, the grants and the Workload Identity bindings, and outputs `database_url`, `migrate_database_url` and the service-account emails (the stack's `output` blocks sit in `main.tf`). It refuses to plan if the instance lacks `cloudsql.iam_authentication=on`. Feed the outputs to the chart: `charts/demo-go-app/ci/cloudsql-iam-values.yaml` is a complete example (Auth Proxy sidecar on the app pod, a native-sidecar proxy on the migration Job, `serviceAccount.annotations` for Workload Identity).
+It creates the database, two service accounts, their IAM database users, the grants and the Workload Identity bindings, and outputs `database_url`, `migrate_database_url` and the service-account emails (the stack's `output` blocks sit in `main.tf`). It refuses to plan if the instance lacks `cloudsql.iam_authentication=on`.
+
+Two safeguards are on by default. The database resource has `deletion_policy = "ABANDON"`, so removing it from Terraform (or a `destroy`) forgets the database but never drops the data; deleting it is a deliberate manual step. And the project-level `cloudsql.client` and `cloudsql.instanceUser` grants carry an IAM condition limiting them to this one instance, so the service accounts cannot reach other Cloud SQL instances in the project (`scope_iam_to_instance = false` removes the condition if your organisation does not accept it). Feed the outputs to the chart: `charts/demo-go-app/ci/cloudsql-iam-values.yaml` is a complete example (Auth Proxy sidecar on the app pod, a native-sidecar proxy on the migration Job, `serviceAccount.annotations` for Workload Identity).
 
 - The URLs hold no password, so they go in plain `env`.
 - The Kubernetes ServiceAccounts must exist before the release: the migration Job is a pre-install hook and runs before the chart creates its own.
@@ -76,7 +79,7 @@ It creates the database, two service accounts, their IAM database users, the gra
     GRANT USAGE, SELECT ON SEQUENCES TO "billings-app@my-project.iam";
   ```
 
-**What has and has not been tested.** `terraform validate` passes for every stack against the real provider schemas, and the chart values render, pass schema validation and install into kind with a stand-in for the proxy. The Terraform has **never been applied to a real GCP project**, and the Auth Proxy with `--auto-iam-authn` has never run: expect to adjust both on first use.
+**What has and has not been tested.** `terraform validate` passes for every stack against the real provider schemas, and the chart values render, pass schema validation and install into kind with a stand-in for the proxy. The Terraform has **never been applied to a real GCP project**, and the Auth Proxy with `--auto-iam-authn` has never run: expect to adjust both on first use. The IAM condition expression in particular is written from the documentation and has not been checked against a live Cloud SQL instance: if the proxy cannot connect after the first apply, look there first. The `prod` stack is a copy of `stg` with placeholder values.
 
 ## Other places to host the database
 

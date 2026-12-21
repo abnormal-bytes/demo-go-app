@@ -1,5 +1,18 @@
 version: "2"
 linters:
+  # The defaults (errcheck, govet, ineffassign, staticcheck, unused) plus linters
+  # that catch the mistakes services actually ship: unclosed bodies, requests
+  # without contexts, lost error chains, malformed slog calls.
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - gocritic
+    - noctx
+    - nilerr
+    - sloglint
+    - usestdlibvars
+    - revive
   settings:
     errcheck:
       # Writing to stdout/stderr in a CLI: there is nowhere to report a failure.
@@ -7,9 +20,29 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
+    sloglint:
+      # Key/value pairs only, never mixed with slog.Attr; snake_case keys.
+      attr-only: false
+      no-mixed-args: true
+      kv-only: true
+      key-naming-case: snake
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true
   exclusions:
     rules:
       # Unchecked Close() on response bodies and listeners is idiomatic in tests.
       - path: _test\.go
         linters:
           - errcheck
+      # Tests build requests and compare sentinel errors directly on purpose, and
+      # tools/ is developer tooling, not service code.
+      - path: _test\.go
+        linters:
+          - noctx
+          - errorlint
+          - bodyclose
+          - nilerr

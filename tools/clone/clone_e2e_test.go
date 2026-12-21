@@ -48,17 +48,18 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 			name: "acme/plainsvc",
 			has:  []string{"cmd/web/main.go", "charts/plainsvc/ci/full-values.yaml", ".template-origin", "README.md"},
 			not: []string{"cmd/migrate", "internal/db", "internal/models", "internal/deps/postgres", "terraform",
-				"tools/docker", "tools/clone", "charts/plainsvc/templates/migration-job.yaml"},
+				"tools/docker", "tools/clone", "charts/plainsvc/templates/migration-job.yaml", "internal/auth/pgstore", "cmd/web/handlers/counters"},
 			text: map[string]string{"Makefile": "DEPENDENCIES ?=\n"},
 		},
 		{
 			name: "acme/ledger",
 			deps: []string{"postgres"},
 			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/modules/app-provisioning/main.tf", "terraform/stacks/stg/main.tf", "tools/docker/compose.yaml",
-				"charts/ledger/templates/migration-job.yaml", "docs/provisioning.md"},
+				"charts/ledger/templates/migration-job.yaml", "docs/provisioning.md", "internal/auth/pgstore/pgstore.go", "cmd/web/handlers/counters/counters.go"},
 			not: []string{"tools/clone", "internal/deps/redis"},
 			text: map[string]string{
 				"Makefile":                     "DEPENDENCIES ?= postgres\n",
+				"cmd/web/sessions.go":          "pgstore.New(pg.Pool())",
 				"charts/ledger/values.yaml":    "dependencies: [postgres]",
 				"terraform/stacks/dev/main.tf": `service_name      = "ledger"`,
 			},
@@ -66,10 +67,11 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 		{
 			name: "acme/fanout",
 			deps: []string{"redis", "rmq"}, // alias is parsed by the CLI; Options carries canonical names
-			has:  []string{"internal/deps/redis/redis.go", "internal/deps/rabbitmq/rabbitmq.go", "tools/docker/compose.yaml"},
+			has:  []string{"internal/deps/redis/redis.go", "internal/deps/rabbitmq/rabbitmq.go", "tools/docker/compose.yaml", "internal/auth/redisstore/redisstore.go"},
 			not:  []string{"cmd/migrate", "terraform", "internal/deps/postgres"},
 			text: map[string]string{
 				"cmd/web/dependencies.go":   "redis.Name:    redis.Factory",
+				"cmd/web/sessions.go":       `"redis":  redisstore.Factory`,
 				"tools/docker/compose.yaml": "image: rabbitmq:4-alpine",
 				"Makefile":                  "REDIS_URL ?= redis://localhost:16379/0",
 			},

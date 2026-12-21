@@ -45,7 +45,7 @@ migrations:
   serviceAccountName: my-app-migrator   # an existing Workload Identity service account
 ```
 
-The Job runs before the new pods start, and a failed migration fails the release instead of rolling out code that expects a schema that is not there. Write migrations to be **backward compatible with the previous release** (add columns and tables first, remove them one release later), because old pods keep serving until the new ones are ready.
+The Job runs before the new pods start, and a failed migration fails the release instead of rolling out code that expects a schema that is not there. Write migrations to be **backward compatible with the previous release** (add columns and tables first, remove them one release later), because old pods keep serving until the new ones are ready. A test (`internal/db/migrations_test.go`) enforces this: an `Up` section that drops, renames, truncates, retypes a column or adds `SET NOT NULL` fails it. When a release really is the one that removes something, and no running version still uses it, put `-- migration:contract` in the file to say so on purpose.
 
 **Locally:**
 
@@ -59,12 +59,14 @@ make test-integration                             # model and migrate tests agai
 
 `internal/models` wraps `pgx` behind a one-method `Queryer` interface so the same models run on a pool or a transaction:
 
-- `WithTransaction(ctx, pool, func(Models) error)` runs a callback with transaction-backed models; return an error to roll back.
+- `WithTransaction(ctx, pool, func(Models) error)` runs a callback with transaction-backed models; return an error to roll back (the rollback is issued even if the caller's context was cancelled).
 - Every operation has a 3s timeout (`withDBTimeout`) unless the caller's context is already tighter.
 - `ClassifyError` maps driver errors to kinds (`not found`, `conflict`, `invalid input`, `constraint`, `retryable/unavailable`, `unauthorized`, `unknown`). Use `ErrorKindOf(err)` to choose 404, 409, 400 or 503 instead of leaking driver errors.
 
-`Counters` is a reference model. Replace it with your own.
+`Counters` is a reference model, served by `/api/reference/counters/{name}` (`cmd/web/handlers/counters`): the handler defines the small interface it needs, validates the name, and maps model error kinds to HTTP statuses. Counters are created by migrations or seed data, never by requests, so a client cannot fill the table. Replace it with your own feature and keep the shape.
+
+The `sessions` table (migration `002`) holds server-side sessions when `SESSION_STORE=postgres`; it stores only a hash of the session token.
 
 ## Data handling
 
-Classify data before adding a table. Never store secrets, tokens, or session material in plaintext; hash passwords (`auth.HashPassword`); encrypt recoverable sensitive values; document PII columns in your service's README. Define retention and deletion for each data class before launch. Backups are an infrastructure concern (automated, encrypted, restore-tested, not reachable by the runtime role).
+Classify data before adding a table. Never store secrets, tokens, or session material in plaintext; do not store passwords (delegate login to an identity provider); encrypt recoverable sensitive values; document PII columns in your service's README. Define retention and deletion for each data class before launch. Backups are an infrastructure concern (automated, encrypted, restore-tested, not reachable by the runtime role).

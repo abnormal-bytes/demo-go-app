@@ -84,6 +84,32 @@ spec:
               value: {{ .Values.config.shutdownDrainDelay | quote }}
             - name: SHUTDOWN_TIMEOUT
               value: {{ .Values.config.shutdownTimeout | quote }}
+            - name: SESSIONS_ENABLED
+              value: {{ .Values.config.sessions.enabled | quote }}
+            {{- if .Values.config.sessions.enabled }}
+            - name: SESSION_STORE
+              value: {{ required "config.sessions.store is required when sessions are enabled (postgres or redis)" .Values.config.sessions.store | quote }}
+            - name: SESSION_IDLE_TIMEOUT
+              value: {{ .Values.config.sessions.idleTimeout | quote }}
+            - name: SESSION_ABSOLUTE_TIMEOUT
+              value: {{ .Values.config.sessions.absoluteTimeout | quote }}
+            - name: SESSION_CLEANUP_INTERVAL
+              value: {{ .Values.config.sessions.cleanupInterval | quote }}
+            {{- end }}
+            - name: RATE_LIMIT_REQUESTS
+              value: {{ .Values.config.rateLimit.requests | int | quote }}
+            - name: RATE_LIMIT_WINDOW
+              value: {{ .Values.config.rateLimit.window | quote }}
+            - name: REQUEST_TIMEOUT
+              value: {{ .Values.config.requestTimeout | quote }}
+            - name: WRITE_TIMEOUT
+              value: {{ .Values.config.writeTimeout | quote }}
+            - name: MAX_REQUEST_BODY_BYTES
+              value: {{ .Values.config.maxRequestBodyBytes | int64 | quote }}
+            {{- with include "app.goMemLimit" . }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.config.trustedProxyCIDRs }}
             - name: TRUSTED_PROXY_CIDRS
               value: {{ . | quote }}
@@ -160,6 +186,12 @@ spec:
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "app.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:

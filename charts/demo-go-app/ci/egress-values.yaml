@@ -1,0 +1,59 @@
+# Egress deny-by-default with the rules a typical GKE service needs. Every
+# address here is an example: replace it with your cluster's and your service's,
+# and verify in a test environment before production (a missing rule shows up as
+# a connection timeout, not an error message).
+config:
+  dependencies: [postgres]
+  sessions:
+    enabled: true
+    store: postgres
+  rateLimit:
+    requests: 600
+env:
+  DATABASE_URL: postgres://demo-app%40my-project.iam@127.0.0.1:5432/demo?sslmode=disable
+sidecars:
+  - name: cloud-sql-proxy
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
+    args: ["--private-ip", "--auto-iam-authn", "--exit-zero-on-sigterm", "my-project:us-central1:shared-postgres"]
+networkPolicy:
+  egress:
+    enabled: true
+    rules:
+      # Cloud SQL Auth Proxy -> Cloud SQL over private IP. Use the range your
+      # instance is allocated from; the proxy connects on port 3307.
+      - to:
+          - ipBlock: {cidr: 10.20.0.0/16}
+        ports:
+          - {port: 3307, protocol: TCP}
+      # GKE Workload Identity: the proxy fetches tokens from the metadata server.
+      # The address and port depend on the cluster's dataplane; check yours.
+      - to:
+          - ipBlock: {cidr: 169.254.169.252/32}
+        ports:
+          - {port: 988, protocol: TCP}
+      - to:
+          - ipBlock: {cidr: 169.254.169.254/32}
+        ports:
+          - {port: 80, protocol: TCP}
+      # Google APIs the proxy calls (googleapis.com): allow HTTPS to the public
+      # internet except private ranges if you do not use Private Google Access.
+      - to:
+          - ipBlock:
+              cidr: 0.0.0.0/0
+              except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports:
+          - {port: 443, protocol: TCP}
+      # A trace collector inside the cluster.
+      - to:
+          - namespaceSelector:
+              matchLabels: {kubernetes.io/metadata.name: observability}
+            podSelector:
+              matchLabels: {app.kubernetes.io/name: otel-collector}
+        ports:
+          - {port: 4318, protocol: TCP}
+      # NodeLocal DNSCache, if the cluster runs it.
+      - to:
+          - ipBlock: {cidr: 169.254.20.10/32}
+        ports:
+          - {port: 53, protocol: UDP}
+          - {port: 53, protocol: TCP}

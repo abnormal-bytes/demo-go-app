@@ -24,11 +24,13 @@ Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a
 - **Two servers.** The app server (`PORT`, 8080) is your service. The management server (`META_HOST:META_PORT`, 127.0.0.1:8081) serves `/healthz`, `/readyz`, `/metrics`, `/version` and an optional `/status` page, and is never exposed publicly.
 - **Opt-in dependencies.** `DEPENDENCIES=postgres,redis` holds a pod out of rotation until each one is reachable, then exports `dependency_up` and shows outages on the status page without pulling pods out of rotation. Adding a new kind is three steps in one obvious place: [docs/dependencies.md](docs/dependencies.md).
 - **templ + htmx UI, switchable.** Server-rendered pages with htmx fragments, embedded in the binary. `UI_ENABLED=false` makes it an API-only service.
-- **Safe HTTP defaults.** Security headers and a strict CSP, body and time limits, panic recovery, request IDs, strict JSON handling with a standard error envelope, trusted-proxy client IP.
+- **Safe HTTP defaults.** Security headers and a strict CSP, configurable body and time limits, panic recovery, request IDs, strict JSON handling with a standard error envelope, trusted-proxy client IP.
+- **Background workers.** Queue consumers and schedulers run as supervised `worker.Worker`s next to the HTTP servers: they stop with the service, and one that fails takes the pod down for a restart ([docs/conventions.md](docs/conventions.md#background-workers)).
 - **Observability.** JSON `slog` logs with request and trace IDs, Prometheus metrics by route pattern (requests, latency, sizes, panics, readiness, build info, dependency health), and OpenTelemetry tracing you switch on with `OTEL_TRACES_EXPORTER`: [docs/observability.md](docs/observability.md).
 - **Kubernetes.** A hardened image (numeric non-root UID, read-only filesystem friendly) and a Helm chart with probes, graceful drain, PDB, NetworkPolicy, HPA, Ingress and ServiceMonitor: [docs/kubernetes.md](docs/kubernetes.md).
-- **Quality gates.** `make verify` (format, generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec with pinned versions), black-box conformance tests, and GitHub Actions CI that also validates the chart against Kubernetes schemas, installs it into kind, scans the image and the git history, and checks that sample services generated from this template build.
-- **Opt-in extras.** Cookie sessions, CSRF, Argon2id passwords and in-memory rate limiters in `internal/auth` and `internal/api`. They are not wired by default.
+- **Quality gates.** `make verify` (format, generate, race-detector tests in shuffled order with an 80% coverage floor, vet, staticcheck, golangci-lint, govulncheck, gosec with pinned versions), fuzz targets for the parsers that read untrusted input, black-box conformance tests, and GitHub Actions CI (actions pinned by commit SHA) that also validates the chart against Kubernetes schemas, installs it into kind, scans the image and the git history, and checks that sample services generated from this template build.
+- **Releases.** Pushing a `vX.Y.Z` tag runs CI, then publishes a multi-arch image to GHCR with an SBOM, build provenance and a keyless cosign signature, with the version stamped into the binary ([docs/kubernetes.md](docs/kubernetes.md#releases)).
+- **Opt-in extras.** Server-side browser sessions (opaque cookie, hashed at rest, idle and absolute timeouts, Postgres or Redis store, CSRF) with `SESSIONS_ENABLED=true`, and a per-client API rate limit with `RATE_LIMIT_REQUESTS`. Login itself is left to your identity provider: [docs/security.md](docs/security.md#sessions-and-authentication).
 
 ## Configuration
 
@@ -52,8 +54,15 @@ Everything comes from environment variables, and invalid values stop startup.
 | `OTEL_TRACES_EXPORTER` | `none` | Tracing: `none`, `console`, `otlp`. Sampling and the collector use the standard `OTEL_*` variables. |
 | `APP_DEBUG` | `false` | Extra request detail; sensitive values redacted outside development/test. |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Time to stay up but unready on SIGTERM so load balancers drain (chart sets 5s). |
-| `SHUTDOWN_TIMEOUT` | `10s` | Time allowed to finish in-flight requests. |
-| `SESSION_SECRET` | dev default in development | Only for services using `internal/auth` sessions. |
+| `SHUTDOWN_TIMEOUT` | `10s` | Time allowed to finish in-flight requests and for workers to stop. |
+| `REQUEST_TIMEOUT` | `5s` | App-server handler time limit (503 after it). `0s` disables it for streaming or long-running endpoints. Must be shorter than `WRITE_TIMEOUT`. |
+| `WRITE_TIMEOUT` | `10s` | App-server response write deadline. |
+| `MAX_REQUEST_BODY_BYTES` | `1048576` | App-server request body cap (413 beyond it). |
+| `SESSIONS_ENABLED` | `false` | Mount the reference session routes and run the session cleanup worker. |
+| `SESSION_STORE` | unset | `postgres` or `redis` (must also be in `DEPENDENCIES`), or `memory` in development/test only. Required when sessions are enabled. |
+| `SESSION_IDLE_TIMEOUT` / `SESSION_ABSOLUTE_TIMEOUT` | `30m` / `12h` | Sign out after this long idle / after this long regardless. |
+| `SESSION_CLEANUP_INTERVAL` | `10m` | How often expired sessions are deleted (a no-op for Redis). |
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW` | `0` (off) / `1m` | Per-client-IP limit on `/api/` routes, counted per pod. Put the real limit at the ingress. |
 
 `DATABASE_URL` and `DB_*` pool settings belong to the postgres dependency, and `MIGRATE_DATABASE_URL` to the `migrate` command; see [docs/dependencies.md](docs/dependencies.md) and [docs/database.md](docs/database.md). In production the database is one you already have (for example Cloud SQL); the compose Postgres is for local development.
 
@@ -62,7 +71,8 @@ Everything comes from environment variables, and invalid values stop startup.
 ```sh
 make help                # everything
 make run                 # run locally (TRACES=console to see spans)
-make test                # unit tests
+make test                # unit tests (race detector, shuffled order)
+make cover               # tests plus the coverage floor (COVER_MIN, default 80%)
 make test-integration    # model tests against dev Postgres
 make conformance         # black-box tests of the built binary (no database needed)
 make verify              # the full quality gate

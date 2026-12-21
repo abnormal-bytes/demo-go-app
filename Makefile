@@ -3,7 +3,7 @@
 # any dependency, "template-only" = this template repo). `make clone` keeps or
 # strips them; see tools/clone.
 # <<< template-only
-.PHONY: help fmt fmt-check generate templ build run test conformance generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean secret-scan image-scan chart-validate docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template kind-test kind-down
+.PHONY: help fmt fmt-check generate templ build run test cover conformance generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean secret-scan image-scan chart-validate docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template kind-test kind-down
 # >>> infra
 .PHONY: compose-up compose-down
 # <<< infra
@@ -20,6 +20,7 @@ BIN_DIR := ./bin
 BINARY := $(BIN_DIR)/web
 PORT ?= 8080
 GOCACHE ?= /tmp/go-build
+COVER_PROFILE ?= $(BIN_DIR)/cover.out
 GO_TOOLCHAIN ?= go1.27.5
 
 # Pinned tool versions: bump deliberately, never @latest.
@@ -64,11 +65,16 @@ RUN_PREREQS += migrate-up
 endif
 # <<< postgres
 
+# Release versions come from git tags (v1.2.3 -> 1.2.3); untagged builds are dev builds.
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//' || true)
+ifeq ($(strip $(VERSION)),)
+VERSION := 0.0.0-dev
+endif
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
 VERSION_PKG := github.com/abnormal-bytes/demo-go-app/internal/version
 GO_BUILD_FLAGS ?= -trimpath -buildvcs=false
-GO_LDFLAGS ?= -s -w -buildid= -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)
+GO_LDFLAGS ?= -s -w -buildid= -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)
 
 DOCKERFILE ?= Dockerfile
 IMAGE_TAG ?= latest
@@ -83,7 +89,8 @@ help:
 	@echo "  make run TRACES=console       Run with spans printed to stderr (or TRACES=otlp)"
 	@echo "  make build                    Build the binaries"
 	@echo "  make generate                 Generate Go code from templ components"
-	@echo "  make test                     Run all Go tests"
+	@echo "  make test                     Run all Go tests (race detector, shuffled)"
+	@echo "  make cover                    Tests plus a coverage floor (COVER_MIN, default 80%)"
 	@echo "  make conformance              Black-box tests against the built binary"
 	@echo "  make verify                   Format check, generate, test, lint, vuln check, security scan"
 	@echo "  make fmt / fmt-check          Format / check formatting"
@@ -135,12 +142,25 @@ build: templ
 run: templ $(RUN_PREREQS)
 	GOCACHE=$(GOCACHE) $(DEV_ENV) go run $(CMD_PATH)
 
+# Race detector and shuffled order on every run: both are cheap to keep green
+# and expensive to retrofit.
 test: templ
-	GOCACHE=$(GOCACHE) go test ./...
+	GOCACHE=$(GOCACHE) go test -race -shuffle=on ./...
+
+# Test with a coverage floor over hand-written code (generated templ output is
+# excluded). Raise COVER_MIN as coverage grows; never lower it to make a change pass.
+COVER_MIN ?= 80
+cover: templ
+	mkdir -p $(BIN_DIR)
+	GOCACHE=$(GOCACHE) go test -race -shuffle=on -count=1 -coverprofile=$(COVER_PROFILE) -coverpkg=./cmd/...,./internal/... ./cmd/... ./internal/...
+	@grep -v '_templ.go' $(COVER_PROFILE) > $(COVER_PROFILE).filtered
+	@total="$$(go tool cover -func=$(COVER_PROFILE).filtered | awk '/^total:/ {sub("%","",$$3); print $$3}')"; \
+	echo "coverage: $$total% (minimum $(COVER_MIN)%)"; \
+	awk -v t="$$total" -v m="$(COVER_MIN)" 'BEGIN { exit (t+0 < m+0) }' || { echo "coverage is below $(COVER_MIN)%"; exit 1; }
 
 # >>> postgres
 test-integration: migrate-up
-	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models ./cmd/migrate
+	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models ./internal/auth/pgstore ./cmd/migrate
 
 # <<< postgres
 conformance: build
@@ -171,7 +191,7 @@ vulncheck:
 security-scan:
 	GOTOOLCHAIN=$(GO_TOOLCHAIN) GOCACHE=$(GOCACHE) $(GOSEC) -quiet ./...
 
-verify: fmt-check generate test lint staticcheck golangci-lint vulncheck security-scan
+verify: fmt-check generate cover lint staticcheck golangci-lint vulncheck security-scan
 
 clean:
 	rm -f $(BINARY) $(BIN_DIR)/migrate
@@ -205,7 +225,7 @@ migrate-status: db-wait
 # <<< postgres
 
 docker-build:
-	docker build -f $(DOCKERFILE) --target runtime --build-arg VCS_REF=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_TIME) -t $(IMAGE_NAME) .
+	docker build -f $(DOCKERFILE) --target runtime --build-arg VERSION=$(VERSION) --build-arg VCS_REF=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_TIME) -t $(IMAGE_NAME) .
 
 docker-build-test:
 	docker build -f $(DOCKERFILE) --target test -t $(APP_NAME):test .
@@ -237,6 +257,8 @@ chart-lint:
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml >/dev/null
 	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml >/dev/null
+	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/egress-values.yaml
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/egress-values.yaml >/dev/null
 # <<< postgres
 
 # Validates the rendered manifests against the Kubernetes API schemas (CRDs such
@@ -247,6 +269,7 @@ chart-validate:
 # >>> postgres
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/egress-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
 # <<< postgres
 
 chart-template:

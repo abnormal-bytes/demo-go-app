@@ -1,98 +1,162 @@
+// Package auth provides server-side browser sessions.
+//
+// The cookie holds a random 256-bit token and nothing else; the session itself
+// lives in a Store (Postgres, Redis, ...), keyed by the token's SHA-256 hash.
+// That is what makes logout, "sign out everywhere" and account deactivation
+// real: deleting the record ends the session, whatever copies of the cookie
+// exist. There is no signing secret to rotate or leak.
+//
+// Authentication itself (who the user is) is not done here. Use an identity
+// provider (OIDC), and call SessionManager.Authenticate once it has vouched for
+// the user. This package decides what happens next: rotate the session ID,
+// record the user, expire it, revoke it.
 package auth
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/abnormal-bytes/demo-go-app/internal/api"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
 )
 
 const (
-	defaultCookieName = "session"
-	defaultSessionTTL = 12 * time.Hour
-	csrfHeaderName    = "X-CSRF-Token"
-	csrfFormField     = "csrf_token"
+	DefaultIdleTimeout     = 30 * time.Minute
+	DefaultAbsoluteTimeout = 12 * time.Hour
+
+	// touchInterval bounds write load: activity is recorded at most this often
+	// per session, so a busy session costs one write a minute, not one per request.
+	touchInterval = time.Minute
+
+	tokenBytes     = 32
+	tokenLen       = 43 // base64url (no padding) of tokenBytes
+	csrfHeaderName = "X-CSRF-Token"
+	csrfFormField  = "csrf_token"
 )
 
+// Session is the request's view of its session. It is anonymous until
+// Authenticate is called, and it is only written to the Store once there is
+// something worth keeping (a login, or a CSRF token handed out), so crawlers
+// and API clients that never log in create no rows.
 type Session struct {
-	ID              string    `json:"id"`
-	UserID          string    `json:"user_id,omitempty"`
-	Role            string    `json:"role,omitempty"`
-	CSRFToken       string    `json:"csrf_token"`
-	AuthenticatedAt time.Time `json:"authenticated_at,omitempty"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	UserID          string
+	Role            string
+	AuthenticatedAt time.Time
 
-	dirty       bool
-	invalidated bool
+	csrf string
+
+	// id is the store key of the persisted record, empty if there is none yet.
+	id        string
+	rec       Record
+	rotate    bool
+	destroyed bool
+	dirty     bool
+}
+
+// Authenticated reports whether a user has signed in on this session.
+func (s *Session) Authenticated() bool { return s.UserID != "" }
+
+// CSRF returns the session's CSRF token, creating one if needed. Render it into
+// forms (field csrf_token) or send it to scripts (header X-CSRF-Token).
+func (s *Session) CSRF() string {
+	if s.csrf == "" {
+		s.csrf = randomToken()
+		s.dirty = true
+	}
+	return s.csrf
+}
+
+// Config configures a SessionManager.
+type Config struct {
+	Store Store
+	Env   config.Environment
+	// IdleTimeout ends a session that has not been used for this long.
+	IdleTimeout time.Duration
+	// AbsoluteTimeout ends a session this long after sign-in however busy it is.
+	AbsoluteTimeout time.Duration
+	Logger          *slog.Logger
 }
 
 type SessionManager struct {
-	CookieName string
-	Encrypt    bool
-	Env        config.Environment
-	MaxAge     time.Duration
-	signKey    []byte
-	encryptKey []byte
+	store      Store
+	secure     bool
+	cookieName string
+	idle       time.Duration
+	absolute   time.Duration
+	logger     *slog.Logger
+	now        func() time.Time
 }
 
 type sessionContextKey struct{}
 
-// ErrEmptySecret is returned when sessions are enabled without SESSION_SECRET.
-// An empty secret would still "work" but make every cookie forgeable.
-var ErrEmptySecret = errors.New("session secret is required")
-
-func NewSessionManager(secret string, env config.Environment, encrypt bool) (*SessionManager, error) {
-	if secret == "" {
-		return nil, ErrEmptySecret
+// NewSessionManager validates cfg and returns a manager. Zero timeouts take the defaults.
+func NewSessionManager(cfg Config) (*SessionManager, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("auth: a session store is required")
 	}
-	signKey := sha256.Sum256([]byte("sign:" + secret))
-	encryptKey := sha256.Sum256([]byte("encrypt:" + secret))
-	return &SessionManager{
-		CookieName: defaultCookieName,
-		Encrypt:    encrypt,
-		Env:        env,
-		MaxAge:     defaultSessionTTL,
-		signKey:    signKey[:],
-		encryptKey: encryptKey[:],
-	}, nil
+	if cfg.IdleTimeout == 0 {
+		cfg.IdleTimeout = DefaultIdleTimeout
+	}
+	if cfg.AbsoluteTimeout == 0 {
+		cfg.AbsoluteTimeout = DefaultAbsoluteTimeout
+	}
+	if cfg.IdleTimeout < 0 || cfg.AbsoluteTimeout < cfg.IdleTimeout {
+		return nil, fmt.Errorf("auth: idle timeout %s must be positive and not longer than the absolute timeout %s", cfg.IdleTimeout, cfg.AbsoluteTimeout)
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
+	m := &SessionManager{
+		store:    cfg.Store,
+		secure:   cfg.Env != config.EnvironmentDevelopment,
+		idle:     cfg.IdleTimeout,
+		absolute: cfg.AbsoluteTimeout,
+		logger:   cfg.Logger,
+		now:      time.Now,
+	}
+	m.cookieName = "session"
+	if m.secure {
+		// The __Host- prefix makes browsers refuse the cookie unless it is Secure,
+		// has Path=/ and no Domain, so a sibling subdomain cannot plant one.
+		m.cookieName = "__Host-session"
+	}
+	return m, nil
 }
 
-// Middleware loads the session for each request and persists changes. Session
-// changes (Authenticate, Rotate, Destroy, ...) must happen before the handler
-// writes its response: the cookie is committed with the response headers, so a
-// change made after the first Write cannot reach the client.
+// CookieName is the session cookie's name (it depends on the environment).
+func (m *SessionManager) CookieName() string { return m.cookieName }
+
+// Middleware loads the session for each request and saves changes. Apply it to
+// the routes that use sessions, not globally: while the store is unavailable
+// those requests answer 503 (failing closed), and pages that need no session
+// should keep working.
+//
+// Session changes (Authenticate, Destroy, CSRF) must happen before the handler
+// writes its response: the cookie and the store are updated as the headers go out.
 func (m *SessionManager) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			session, hadCookie, err := m.Load(r)
+			session, err := m.load(r)
 			if err != nil {
-				// A cookie we cannot read (tampered, signed with a rotated secret,
-				// or written in the other encrypt mode) must not lock the user out:
-				// replace it with a fresh anonymous session.
-				session, hadCookie = m.NewSession(), false
+				m.logger.ErrorContext(r.Context(), "session store unavailable", "error", err)
+				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+				return
 			}
 
-			sw := &sessionWriter{ResponseWriter: w, commit: func() {
-				switch {
-				case session.invalidated:
-					m.clearCookie(w)
-				case session.dirty || !hadCookie:
-					_ = m.Save(w, session)
-				}
-			}}
+			sw := &sessionWriter{ResponseWriter: w, commit: func(ctx context.Context) error {
+				return m.commit(ctx, w, session)
+			}, logger: m.logger, ctx: r.Context()}
 
 			ctx := context.WithValue(r.Context(), sessionContextKey{}, session)
 			next.ServeHTTP(sw, r.WithContext(ctx))
@@ -101,121 +165,138 @@ func (m *SessionManager) Middleware() func(http.Handler) http.Handler {
 	}
 }
 
-// sessionWriter commits the session cookie just before response headers are sent.
-type sessionWriter struct {
-	http.ResponseWriter
-	commit    func()
-	committed bool
-}
-
-func (w *sessionWriter) flush() {
-	if w.committed {
-		return
-	}
-	w.committed = true
-	w.commit()
-}
-
-func (w *sessionWriter) WriteHeader(status int) {
-	w.flush()
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *sessionWriter) Write(data []byte) (int, error) {
-	w.flush()
-	return w.ResponseWriter.Write(data)
-}
-
-func (w *sessionWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
+// SessionFromContext returns the request's session, or nil outside Middleware.
 func SessionFromContext(ctx context.Context) *Session {
 	session, _ := ctx.Value(sessionContextKey{}).(*Session)
 	return session
 }
 
-func (m *SessionManager) Load(r *http.Request) (*Session, bool, error) {
-	cookie, err := r.Cookie(m.CookieName)
-	if err != nil {
-		if err == http.ErrNoCookie {
-			return m.NewSession(), false, nil
+// Authenticate records that userID signed in with role. It starts a new session
+// ID (so an ID planted before login is useless afterwards) and a new CSRF token.
+// Call it only after the identity provider has verified the user.
+func (m *SessionManager) Authenticate(s *Session, userID, role string) {
+	s.UserID, s.Role = userID, role
+	s.AuthenticatedAt = m.now().UTC()
+	s.csrf = randomToken()
+	s.rotate, s.dirty, s.destroyed = true, true, false
+}
+
+// Destroy ends the session: the record is deleted and the cookie cleared.
+func (m *SessionManager) Destroy(s *Session) {
+	s.UserID, s.Role, s.csrf = "", "", ""
+	s.AuthenticatedAt = time.Time{}
+	s.destroyed = true
+}
+
+// RevokeUser ends every session of a user, on every replica. Use it for
+// "sign out everywhere", after a password reset, and when deactivating an account.
+func (m *SessionManager) RevokeUser(ctx context.Context, userID string) error {
+	return m.store.DeleteByUser(ctx, userID)
+}
+
+func (m *SessionManager) load(r *http.Request) (*Session, error) {
+	cookie, err := r.Cookie(m.cookieName)
+	if err != nil || len(cookie.Value) != tokenLen {
+		// No cookie (http.ErrNoCookie) or a malformed one: an anonymous request, not a failure.
+		return &Session{}, nil //nolint:nilerr // see above
+	}
+
+	id := hashToken(cookie.Value)
+	rec, err := m.store.Get(r.Context(), id)
+	switch {
+	case errors.Is(err, ErrSessionNotFound):
+		return &Session{}, nil
+	case err != nil:
+		return nil, err
+	}
+
+	now := m.now()
+	if rec.Expired(now) {
+		// Best effort: the cleanup worker removes it if this fails.
+		if err := m.store.Delete(r.Context(), id); err != nil {
+			m.logger.WarnContext(r.Context(), "could not delete an expired session", "error", err)
 		}
-		return nil, false, err
+		return &Session{}, nil
 	}
-
-	session, err := m.decode(cookie.Value)
-	if err != nil {
-		return nil, true, err
-	}
-	if time.Now().After(session.ExpiresAt) {
-		return m.NewSession(), true, nil
-	}
-	return session, true, nil
-}
-
-func (m *SessionManager) NewSession() *Session {
-	now := time.Now().UTC()
 	return &Session{
-		ID:        randomToken(16),
-		CSRFToken: randomToken(16),
-		ExpiresAt: now.Add(m.MaxAge),
-		dirty:     true,
-	}
+		UserID: rec.UserID, Role: rec.Role, AuthenticatedAt: rec.AuthenticatedAt,
+		csrf: rec.CSRFToken, id: id, rec: rec,
+	}, nil
 }
 
-func (m *SessionManager) Save(w http.ResponseWriter, session *Session) error {
-	if session.ID == "" {
-		session.ID = randomToken(16)
-	}
-	if session.CSRFToken == "" {
-		session.CSRFToken = randomToken(16)
-	}
-	if session.ExpiresAt.IsZero() {
-		session.ExpiresAt = time.Now().UTC().Add(m.MaxAge)
-	}
-	encoded, err := m.encode(session)
-	if err != nil {
-		return err
-	}
+// commit applies the request's session changes to the store and the cookie.
+func (m *SessionManager) commit(ctx context.Context, w http.ResponseWriter, s *Session) error {
+	now := m.now().UTC()
 
-	// #nosec G124 -- Secure is required outside development and intentionally relaxed only for local HTTP development.
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.CookieName,
-		Value:    encoded,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   m.Env != config.EnvironmentDevelopment,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(m.MaxAge.Seconds()),
-	})
-	session.dirty = false
+	switch {
+	case s.destroyed:
+		m.clearCookie(w)
+		if s.id == "" {
+			return nil
+		}
+		return m.store.Delete(ctx, s.id)
+
+	case s.rotate || (s.id == "" && s.dirty):
+		token := randomToken()
+		id := hashToken(token)
+		rec := Record{
+			UserID: s.UserID, Role: s.Role, CSRFToken: s.CSRF(),
+			CreatedAt: now, AuthenticatedAt: s.AuthenticatedAt.UTC(), LastSeenAt: now,
+			IdleExpiresAt: now.Add(m.idle), AbsoluteExpiresAt: now.Add(m.absolute),
+		}
+		if err := m.store.Create(ctx, id, rec); err != nil {
+			return err
+		}
+		m.setCookie(w, token, m.absolute)
+		if s.id != "" {
+			// The previous ID must stop working now; failing to delete it is
+			// logged, not fatal, because the new session is already in place.
+			if err := m.store.Delete(ctx, s.id); err != nil {
+				m.logger.WarnContext(ctx, "could not delete the replaced session", "error", err)
+			}
+		}
+		s.id, s.rec, s.rotate, s.dirty = id, rec, false, false
+
+	case s.id != "" && now.Sub(s.rec.LastSeenAt) >= touchInterval:
+		idle := minTime(now.Add(m.idle), s.rec.AbsoluteExpiresAt)
+		if err := m.store.Touch(ctx, s.id, now, idle); err != nil && !errors.Is(err, ErrSessionNotFound) {
+			m.logger.WarnContext(ctx, "could not record session activity", "error", err)
+		}
+	}
 	return nil
 }
 
-func (m *SessionManager) Rotate(session *Session) {
-	session.ID = randomToken(16)
-	session.CSRFToken = randomToken(16)
-	session.ExpiresAt = time.Now().UTC().Add(m.MaxAge)
-	session.dirty = true
+func (m *SessionManager) setCookie(w http.ResponseWriter, token string, maxAge time.Duration) {
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure is only off for local HTTP development
+		Name:     m.cookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(maxAge.Seconds()),
+	})
 }
 
-func (m *SessionManager) Authenticate(session *Session, userID, role string) {
-	m.Rotate(session)
-	session.UserID = userID
-	session.Role = role
-	session.AuthenticatedAt = time.Now().UTC()
-	session.dirty = true
+func (m *SessionManager) clearCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure is only off for local HTTP development
+		Name:     m.cookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+	})
 }
 
-func (m *SessionManager) Destroy(session *Session) {
-	*session = Session{invalidated: true}
-}
-
+// RequireAuthenticated answers 401 unless a user has signed in.
 func (m *SessionManager) RequireAuthenticated() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			session := SessionFromContext(r.Context())
-			if session == nil || session.UserID == "" {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			if session := SessionFromContext(r.Context()); session == nil || !session.Authenticated() {
+				deny(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -223,12 +304,13 @@ func (m *SessionManager) RequireAuthenticated() func(http.Handler) http.Handler 
 	}
 }
 
+// RequireRole answers 403 unless the signed-in user has role.
 func (m *SessionManager) RequireRole(role string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session := SessionFromContext(r.Context())
-			if session == nil || session.Role != role {
-				http.Error(w, "Forbidden", http.StatusForbidden)
+			if session == nil || !session.Authenticated() || session.Role != role {
+				deny(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -236,6 +318,8 @@ func (m *SessionManager) RequireRole(role string) func(http.Handler) http.Handle
 	}
 }
 
+// RequireCSRF answers 403 on unsafe methods unless the request carries the
+// session's CSRF token in X-CSRF-Token or the csrf_token form field.
 func (m *SessionManager) RequireCSRF() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,8 +329,8 @@ func (m *SessionManager) RequireCSRF() func(http.Handler) http.Handler {
 			}
 
 			session := SessionFromContext(r.Context())
-			if session == nil || session.CSRFToken == "" {
-				http.Error(w, "Forbidden", http.StatusForbidden)
+			if session == nil || session.csrf == "" {
+				deny(w, r, http.StatusForbidden, "csrf_token_invalid", "Missing or invalid CSRF token")
 				return
 			}
 
@@ -255,8 +339,8 @@ func (m *SessionManager) RequireCSRF() func(http.Handler) http.Handler {
 				_ = r.ParseForm()
 				provided = r.FormValue(csrfFormField)
 			}
-			if subtle.ConstantTimeCompare([]byte(session.CSRFToken), []byte(provided)) != 1 {
-				http.Error(w, "Forbidden", http.StatusForbidden)
+			if subtle.ConstantTimeCompare([]byte(session.csrf), []byte(provided)) != 1 {
+				deny(w, r, http.StatusForbidden, "csrf_token_invalid", "Missing or invalid CSRF token")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -264,106 +348,75 @@ func (m *SessionManager) RequireCSRF() func(http.Handler) http.Handler {
 	}
 }
 
-func (m *SessionManager) clearCookie(w http.ResponseWriter) {
-	// #nosec G124 -- Secure is required outside development and intentionally relaxed only for local HTTP development.
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.CookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   m.Env != config.EnvironmentDevelopment,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0),
-	})
+// sessionWriter saves the session just before response headers are sent. If the
+// save fails the client gets a 500 instead of a response that silently lost a
+// login or a logout.
+type sessionWriter struct {
+	http.ResponseWriter
+	commit    func(context.Context) error
+	logger    *slog.Logger
+	ctx       context.Context
+	committed bool
+	failed    bool
 }
 
-func (m *SessionManager) encode(session *Session) (string, error) {
-	payload, err := json.Marshal(session)
-	if err != nil {
-		return "", fmt.Errorf("marshal session: %w", err)
+func (w *sessionWriter) flush() {
+	if w.committed {
+		return
 	}
-
-	if m.Encrypt {
-		block, err := aes.NewCipher(m.encryptKey)
-		if err != nil {
-			return "", fmt.Errorf("create cipher: %w", err)
-		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			return "", fmt.Errorf("create gcm: %w", err)
-		}
-		nonce := make([]byte, gcm.NonceSize())
-		if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-			return "", fmt.Errorf("read nonce: %w", err)
-		}
-		ciphertext := gcm.Seal(nonce, nonce, payload, nil)
-		return base64.RawURLEncoding.EncodeToString(ciphertext), nil
+	w.committed = true
+	if err := w.commit(w.ctx); err != nil {
+		w.logger.ErrorContext(w.ctx, "could not save the session", "error", err)
+		w.failed = true
+		http.Error(w.ResponseWriter, "Internal Server Error", http.StatusInternalServerError)
 	}
-
-	mac := hmac.New(sha256.New, m.signKey)
-	mac.Write(payload)
-	signature := mac.Sum(nil)
-	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
-func (m *SessionManager) decode(encoded string) (*Session, error) {
-	var payload []byte
-	if m.Encrypt {
-		ciphertext, err := base64.RawURLEncoding.DecodeString(encoded)
-		if err != nil {
-			return nil, fmt.Errorf("decode session: %w", err)
-		}
-		block, err := aes.NewCipher(m.encryptKey)
-		if err != nil {
-			return nil, fmt.Errorf("create cipher: %w", err)
-		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			return nil, fmt.Errorf("create gcm: %w", err)
-		}
-		if len(ciphertext) < gcm.NonceSize() {
-			return nil, fmt.Errorf("ciphertext too short")
-		}
-		nonce, data := ciphertext[:gcm.NonceSize()], ciphertext[gcm.NonceSize():]
-		plaintext, err := gcm.Open(nil, nonce, data, nil)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt session: %w", err)
-		}
-		payload = plaintext
-	} else {
-		parts := strings.Split(encoded, ".")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid signed session format")
-		}
-		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[0])
-		if err != nil {
-			return nil, fmt.Errorf("decode session payload: %w", err)
-		}
-		rawSig, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			return nil, fmt.Errorf("decode session signature: %w", err)
-		}
-		mac := hmac.New(sha256.New, m.signKey)
-		mac.Write(rawPayload)
-		expected := mac.Sum(nil)
-		if subtle.ConstantTimeCompare(rawSig, expected) != 1 {
-			return nil, fmt.Errorf("invalid session signature")
-		}
-		payload = rawPayload
+func (w *sessionWriter) WriteHeader(status int) {
+	w.flush()
+	if w.failed {
+		return
 	}
-
-	session := &Session{}
-	if err := json.Unmarshal(payload, session); err != nil {
-		return nil, fmt.Errorf("unmarshal session: %w", err)
-	}
-	return session, nil
+	w.ResponseWriter.WriteHeader(status)
 }
 
-func randomToken(size int) string {
-	buf := make([]byte, size)
-	if _, err := rand.Read(buf); err != nil {
-		return ""
+func (w *sessionWriter) Write(data []byte) (int, error) {
+	w.flush()
+	if w.failed {
+		return len(data), nil
 	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *sessionWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// deny answers with the API's JSON error envelope on /api/ routes and plain
+// text elsewhere, so API clients and browsers both get a response they expect.
+func deny(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		api.WriteError(w, status, code, message)
+		return
+	}
+	http.Error(w, http.StatusText(status), status)
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// randomToken returns 256 bits from the system CSPRNG. crypto/rand.Read does
+// not return an error: if the system cannot supply randomness the runtime
+// terminates the process, which is the right outcome for a security token.
+func randomToken() string {
+	buf := make([]byte, tokenBytes)
+	_, _ = rand.Read(buf)
 	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

@@ -1,0 +1,39 @@
+package redisstore
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"os"
+	"testing"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"{{.Module}}/internal/auth"
+	"{{.Module}}/internal/auth/storetest"
+)
+
+// Runs the auth.Store contract against a real Redis when REDIS_URL is set
+// (`make compose-up` starts one; CI can provide a service container). Each
+// subtest uses its own key prefix, so it never touches other data.
+func TestStoreContract(t *testing.T) {
+	url := os.Getenv("REDIS_URL")
+	if url == "" {
+		t.Skip("set REDIS_URL to run the Redis session store contract")
+	}
+	opts, err := goredis.ParseURL(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := goredis.NewClient(opts)
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("redis at REDIS_URL is not reachable: %v", err)
+	}
+
+	storetest.Run(t, func(t *testing.T) auth.Store {
+		var suffix [6]byte
+		_, _ = rand.Read(suffix[:])
+		return New(client, "test-"+hex.EncodeToString(suffix[:])+":")
+	}, storetest.Options{ExpiresByItself: true})
+}

@@ -101,3 +101,22 @@ func TestWriteDetailedError(t *testing.T) {
 		t.Fatalf("field error = %q; want %q", resp.Error.Fields["name"], "is required")
 	}
 }
+
+func FuzzDecodeJSON(f *testing.F) {
+	f.Add(`{"name":"demo"}`)
+	f.Add(`{"name":`)
+	f.Add(`{"name":"a"}{"name":"b"}`)
+	f.Add(`{"extra":1}`)
+	f.Add(``)
+	f.Fuzz(func(t *testing.T, body string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/widgets", strings.NewReader(body))
+		var payload testPayload
+		// Whatever the input, the result is nil or one of the package's errors.
+		if err := DecodeJSON(req, &payload); err != nil {
+			detail := DecodeError(err)
+			if detail.Code == "" || detail.Message == "" {
+				t.Fatalf("DecodeError(%v) = %+v; want a code and message", err, detail)
+			}
+		}
+	})
+}
