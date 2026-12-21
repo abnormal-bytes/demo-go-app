@@ -6,7 +6,7 @@ What the template does by default, and what it deliberately leaves to you. Repor
 
 | Area | Control |
 | --- | --- |
-| Config | Fails fast on invalid values. Production requires `sslmode=verify-full` or `verify-ca` for Postgres, or a loopback/unix-socket connection (Auth Proxy sidecar). `SESSION_SECRET` is only needed by services that use sessions; if set outside development it must be 32+ characters with variety. A public meta bind requires `ALLOW_PUBLIC_META_HOST=true` **and** `META_AUTH_TOKEN`. `META_AUTH_TOKEN` must be 16+ characters. Unknown `DEPENDENCIES` stop startup. |
+| Config | Fails fast on invalid values. In production a dependency connection that leaves the machine must be encrypted (see [dependencies.md](dependencies.md)). `SESSION_SECRET` is only needed by services that use sessions; if set outside development it must be 32+ characters with variety. A public meta bind requires `ALLOW_PUBLIC_META_HOST=true` **and** `META_AUTH_TOKEN`. `META_AUTH_TOKEN` must be 16+ characters. Unknown `DEPENDENCIES` stop startup. |
 | Management plane | Separate listener, loopback by default, never on the app mux. Only `/healthz` and `/readyz` are open (up/down only); `/metrics`, `/version`, `/status` need the bearer token when one is set (compared in constant time). `META_VERSION_MODE`: `redacted` (default), `full`, `off`. |
 | HTTP headers | CSP (`default-src 'self'`, no inline script/style), Referrer-Policy, Permissions-Policy, COOP, CORP, `nosniff`, `X-Frame-Options: DENY`, HSTS in production. Present on every response including 404, 500 and timeouts. COEP is intentionally absent. |
 | Limits | 1 MiB request body, 5s route timeout, server read/write/idle timeouts. |
@@ -24,14 +24,14 @@ What the template does by default, and what it deliberately leaves to you. Repor
 
 ## Secrets
 
-Prefer not to have them: use identity (Workload Identity, IAM database authentication, federation) over stored credentials; see [provisioning.md](provisioning.md). Where a secret is unavoidable, never commit it, bake it into an image, put them in URLs, or log them. Source them from the runtime: Kubernetes Secrets (or an external secrets operator), CI secret store, or a local shell outside git. Document the owner and rotation path of every secret your service adds. Prefer short-lived credentials; rotate immediately after suspected exposure.
+Prefer not to have them: use identity (Workload Identity, IAM database authentication, federation) over stored credentials. Where a secret is unavoidable, never commit it, bake it into an image, put them in URLs, or log them. Source them from the runtime: Kubernetes Secrets (or an external secrets operator), CI secret store, or a local shell outside git. Document the owner and rotation path of every secret your service adds. Prefer short-lived credentials; rotate immediately after suspected exposure.
 
 ## Sessions and authentication
 
 **Where this lives.** In priority order:
 
 1. **At the edge, not in the app.** The best session is one you do not run. For internal and staff-facing services, put authentication in front (Google IAP, an OIDC proxy such as oauth2-proxy, or your mesh): the app verifies the signed identity token the proxy forwards (for IAP, the `x-goog-iap-jwt-assertion` JWT) and trusts nothing else. No passwords, no login page, no session store, nothing to rotate. Verify the signature and audience in a small middleware; do not trust an unsigned `X-User` header.
-2. **A server-side session in your own database, when the app needs its own browser session** (CSRF, per-user UI state, customer-facing logins). Use an opaque random session ID in the cookie and a row in a `sessions` table (this repo's default database is Postgres), so a session can be revoked and there is **no signing secret** to rotate. This is the target design. It is not implemented yet: add it behind a small `Store` interface in `internal/auth`.
+2. **A server-side session in your own database, when the app needs its own browser session** (CSRF, per-user UI state, customer-facing logins). Use an opaque random session ID in the cookie and a row in a `sessions` table (in Postgres, say), so a session can be revoked and there is **no signing secret** to rotate. This is the target design. It is not implemented yet: add it behind a small `Store` interface in `internal/auth`.
 3. **The stateless signed cookie in `internal/auth` today.** Fine to start with for low-risk use, but it has the weaknesses below, including a long-lived `SESSION_SECRET`.
 
 Until two or three services share the same session code, keep it per service in `internal/auth`; then extract it into a shared Go module in your platform repo (a library versioned once, not 60 diverging copies). Extracting earlier freezes the design before you know what services actually need.
@@ -53,6 +53,6 @@ Assets: user traffic, credentials and tokens, logs/metrics/traces, database cont
 ## Accepted gaps in the template
 
 - No identity-provider integration.
-- No image publishing, signing, SBOM or provenance: add them where your registry lives.
+- No image publishing, signing, SBOM or provenance: add them where your registry lives. CI does scan the image for fixable HIGH/CRITICAL CVEs and the git history for secrets.
 - No egress NetworkPolicy.
 - `/healthz` and `/readyz` are unauthenticated by design.

@@ -1,0 +1,69 @@
+package rabbitmq
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"{{.Module}}/internal/deps"
+)
+
+func envFrom(appEnv string, values map[string]string) deps.Env {
+	return deps.Env{
+		AppEnv: appEnv,
+		Lookup: func(key string) (string, bool) {
+			value, ok := values[key]
+			return value, ok
+		},
+	}
+}
+
+func TestFactoryRequiresURL(t *testing.T) {
+	_, err := Factory(context.Background(), envFrom("development", nil))
+	if err == nil || !strings.Contains(err.Error(), "AMQP_URL is required") {
+		t.Fatalf("Factory() error = %v", err)
+	}
+}
+
+func TestFactoryRejectsMalformedURL(t *testing.T) {
+	_, err := Factory(context.Background(), envFrom("development", map[string]string{"AMQP_URL": "http://broker:5672"}))
+	if err == nil || !strings.Contains(err.Error(), "AMQP_URL") {
+		t.Fatalf("Factory() error = %v", err)
+	}
+}
+
+func TestProductionRequiresTLSForRemoteHosts(t *testing.T) {
+	tests := []struct {
+		url     string
+		wantErr bool
+	}{
+		{"amqp://user:pass@broker.example.test:5672/", true},
+		{"amqps://user:pass@broker.example.test:5671/", false},
+		{"amqp://user:pass@127.0.0.1:5672/", false},
+		{"amqp://user:pass@localhost:5672/", false},
+	}
+	for _, tt := range tests {
+		dep, err := Factory(context.Background(), envFrom("production", map[string]string{"AMQP_URL": tt.url}))
+		if (err != nil) != tt.wantErr {
+			t.Errorf("Factory(%q) error = %v; wantErr %v", tt.url, err, tt.wantErr)
+		}
+		if dep != nil {
+			dep.Close()
+		}
+	}
+}
+
+func TestCheckFailsWhenTheBrokerIsDown(t *testing.T) {
+	dep, err := Factory(context.Background(), envFrom("development", map[string]string{"AMQP_URL": "amqp://user:pass@127.0.0.1:1/"}))
+	if err != nil {
+		t.Fatalf("Factory() error = %v; it should not dial at startup", err)
+	}
+	defer dep.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := dep.Check(ctx); err == nil {
+		t.Fatal("Check() = nil with nothing listening")
+	}
+}

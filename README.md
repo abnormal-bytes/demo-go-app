@@ -1,15 +1,23 @@
 # demo-go-app
 
-A starting point for Go HTTP services that run on Kubernetes. Copy it, rename it, replace the reference handler, and you have the operational parts already done: typed config that fails fast, an app server plus a private management server, readiness that follows the external systems you declare, structured logs and metrics, a hardened container, a Helm chart, and CI.
+A starting point for Go HTTP services that run on Kubernetes. Create a service from it, replace the reference handler, and the operational parts are already done: typed config that fails fast, an app server plus a private management server, readiness that holds a pod back until its dependencies are reachable, structured logs, metrics and tracing, a hardened container, a Helm chart, and CI.
 
-It starts with **no external dependencies**. When a service needs Postgres, Redis or RabbitMQ, you declare it and the template wires readiness, metrics and shutdown for you.
+## Start a new service
+
+```sh
+make clone NAME=acme/billing DEPS=postgres,redis,rabbitmq
+```
+
+This generates `../billing` with the service renamed everywhere, only the dependencies you named (and the code, compose services and chart settings for them), builds and tests it, then creates `acme/billing` on GitHub with the `gh` CLI and pushes it. `DEPS` is optional (`rmq` works for rabbitmq); with none, the service has no dependencies. Add `GITHUB=false` to only generate the directory. Details: [docs/conventions.md](docs/conventions.md#starting-a-new-service-from-this-template).
+
+## Try the template itself
 
 ```sh
 make run                          # app on :8080, management on 127.0.0.1:8081, nothing else needed
 make run DEPENDENCIES=postgres    # also starts a dev Postgres, migrates it, and requires it for readiness
 ```
 
-Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1118`), Docker (for Postgres and image builds), Helm (for the chart).
+Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1118`), Docker (for dependencies and image builds), Helm (for the chart), and the [`gh`](https://cli.github.com) CLI for `make clone`.
 
 ## What you get
 
@@ -19,7 +27,7 @@ Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a
 - **Safe HTTP defaults.** Security headers and a strict CSP, body and time limits, panic recovery, request IDs, strict JSON handling with a standard error envelope, trusted-proxy client IP.
 - **Observability.** JSON `slog` logs with request and trace IDs, Prometheus metrics by route pattern (requests, latency, sizes, panics, readiness, build info, dependency health), and OpenTelemetry tracing you switch on with `OTEL_TRACES_EXPORTER`: [docs/observability.md](docs/observability.md).
 - **Kubernetes.** A hardened image (numeric non-root UID, read-only filesystem friendly) and a Helm chart with probes, graceful drain, PDB, NetworkPolicy, HPA, Ingress and ServiceMonitor: [docs/kubernetes.md](docs/kubernetes.md).
-- **Quality gates.** `make verify` (format, generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec with pinned versions), black-box conformance tests, and GitHub Actions CI.
+- **Quality gates.** `make verify` (format, generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec with pinned versions), black-box conformance tests, and GitHub Actions CI that also validates the chart against Kubernetes schemas, installs it into kind, scans the image and the git history, and checks that sample services generated from this template build.
 - **Opt-in extras.** Cookie sessions, CSRF, Argon2id passwords and in-memory rate limiters in `internal/auth` and `internal/api`. They are not wired by default.
 
 ## Configuration
@@ -33,6 +41,7 @@ Everything comes from environment variables, and invalid values stop startup.
 | `PORT` | `8080` | App server port. |
 | `UI_ENABLED` | `true` | Serve the templ/htmx pages and `/static` on the app server. |
 | `DEPENDENCIES` | none | Comma-separated external systems the service needs (`postgres`, ...). |
+| `READINESS_MODE` | `startup` | `startup`: dependencies gate a pod's first readiness only. `continuous`: every probe re-checks them ([docs/dependencies.md](docs/dependencies.md)). |
 | `META_HOST` / `META_PORT` | `127.0.0.1` / `8081` | Management server bind address (an IP). |
 | `ALLOW_PUBLIC_META_HOST` | `false` | Required to bind the management server to a public address. |
 | `META_AUTH_TOKEN` | unset | Bearer token (16+ chars) for `/metrics`, `/version`, `/status`. **Required** for a public bind. |
@@ -58,9 +67,13 @@ make test-integration    # model tests against dev Postgres
 make conformance         # black-box tests of the built binary (no database needed)
 make verify              # the full quality gate
 make kind-test           # build, load into kind, install the chart, smoke test
+make secret-scan         # gitleaks over the git history
+make image-scan          # trivy: fixable HIGH/CRITICAL CVEs in the image
+make clone-test          # generate sample services from this template and build them
 make migrate-up          # apply the embedded migrations to the dev DB (docs/database.md)
 make docker-build        # runtime image
 make chart-lint          # lint and render the Helm chart
+make chart-validate      # check the rendered manifests against Kubernetes schemas
 ```
 
 ## Documentation

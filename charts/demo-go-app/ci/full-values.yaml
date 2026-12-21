@@ -1,0 +1,27 @@
+# Exercises every optional template so `make chart-lint` renders them all.
+config:
+  metaUI: true
+  uiEnabled: false
+  tracing:
+    exporter: otlp
+    sampleRatio: 0.1
+env:
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability:4318"
+metaAuth:
+  existingSecret: demo-meta
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: demo-tls
+      hosts: [demo-go-app.example.com]
+autoscaling:
+  enabled: true
+metrics:
+  serviceMonitor:
+    enabled: true
+    bearerTokenSecret: {name: demo-meta, key: token}
+networkPolicy:
+  metaIngressFrom:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: monitoring}

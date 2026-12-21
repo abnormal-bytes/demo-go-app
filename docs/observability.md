@@ -99,7 +99,9 @@ defer span.End()
 client := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport), Timeout: 5 * time.Second}
 ```
 
+<!-- >>> postgres -->
 Postgres query spans are not included. If you want them, add `github.com/exaring/otelpgx` as a tracer on the pool config in `internal/deps/postgres`.
+<!-- <<< postgres -->
 
 ## Not included
 

@@ -1,0 +1,69 @@
+package redis
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"{{.Module}}/internal/deps"
+)
+
+func envFrom(appEnv string, values map[string]string) deps.Env {
+	return deps.Env{
+		AppEnv: appEnv,
+		Lookup: func(key string) (string, bool) {
+			value, ok := values[key]
+			return value, ok
+		},
+	}
+}
+
+func TestFactoryRequiresURL(t *testing.T) {
+	_, err := Factory(context.Background(), envFrom("development", nil))
+	if err == nil || !strings.Contains(err.Error(), "REDIS_URL is required") {
+		t.Fatalf("Factory() error = %v", err)
+	}
+}
+
+func TestFactoryRejectsMalformedURL(t *testing.T) {
+	_, err := Factory(context.Background(), envFrom("development", map[string]string{"REDIS_URL": "http://cache:6379"}))
+	if err == nil || !strings.Contains(err.Error(), "REDIS_URL") {
+		t.Fatalf("Factory() error = %v", err)
+	}
+}
+
+func TestProductionRequiresTLSForRemoteHosts(t *testing.T) {
+	tests := []struct {
+		url     string
+		wantErr bool
+	}{
+		{"redis://cache.example.test:6379/0", true},
+		{"rediss://cache.example.test:6379/0", false},
+		{"redis://127.0.0.1:6379/0", false},
+		{"redis://localhost:6379/0", false},
+	}
+	for _, tt := range tests {
+		dep, err := Factory(context.Background(), envFrom("production", map[string]string{"REDIS_URL": tt.url}))
+		if (err != nil) != tt.wantErr {
+			t.Errorf("Factory(%q) error = %v; wantErr %v", tt.url, err, tt.wantErr)
+		}
+		if dep != nil {
+			dep.Close()
+		}
+	}
+}
+
+func TestCheckFailsWhenRedisIsDown(t *testing.T) {
+	dep, err := Factory(context.Background(), envFrom("development", map[string]string{"REDIS_URL": "redis://127.0.0.1:1/0"}))
+	if err != nil {
+		t.Fatalf("Factory() error = %v; the client should connect lazily", err)
+	}
+	defer dep.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := dep.Check(ctx); err == nil {
+		t.Fatal("Check() = nil with nothing listening")
+	}
+}

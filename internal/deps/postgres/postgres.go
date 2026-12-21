@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -121,7 +120,7 @@ func validateURL(appEnv, databaseURL string) error {
 		return nil
 	}
 	for _, host := range urlHosts(parsed) {
-		if !isLocalHost(host) {
+		if !deps.IsLocalHost(host) {
 			return fmt.Errorf("production DATABASE_URL must use sslmode=verify-full or verify-ca, " +
 				"unless it connects over loopback or a unix socket (for example the Cloud SQL Auth Proxy)")
 		}
@@ -142,12 +141,4 @@ func urlHosts(u *url.URL) []string {
 		}
 	}
 	return hosts
-}
-
-func isLocalHost(host string) bool {
-	if strings.HasPrefix(host, "/") || host == "localhost" {
-		return true
-	}
-	addr, err := netip.ParseAddr(host)
-	return err == nil && addr.IsLoopback()
 }

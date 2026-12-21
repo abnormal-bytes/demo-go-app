@@ -1,0 +1,90 @@
+// Package rabbitmq is the RabbitMQ dependency (DEPENDENCIES=rabbitmq), created by
+// `make clone`. Edit it freely: it is your code now.
+package rabbitmq
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"sync"
+	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
+
+	"{{.Module}}/internal/deps"
+)
+
+const (
+	Name        = "rabbitmq"
+	dialTimeout = 2 * time.Second
+)
+
+// Rabbit holds one AMQP connection. AMQP connections do not reconnect on their
+// own, so Connection re-dials when the old one has closed; readiness therefore
+// recovers by itself when the broker comes back.
+//
+//	if r, ok := deps.As[*rabbitmq.Rabbit](registry, rabbitmq.Name); ok { conn, err := r.Connection() }
+type Rabbit struct {
+	url  string
+	mu   sync.Mutex
+	conn *amqp.Connection
+}
+
+func (r *Rabbit) Name() string { return Name }
+
+// Connection returns a live connection, dialing if needed.
+func (r *Rabbit) Connection() (*amqp.Connection, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conn == nil || r.conn.IsClosed() {
+		conn, err := amqp.DialConfig(r.url, amqp.Config{Dial: amqp.DefaultDial(dialTimeout)})
+		if err != nil {
+			return nil, fmt.Errorf("amqp dial: %w", err)
+		}
+		r.conn = conn
+	}
+	return r.conn, nil
+}
+
+func (r *Rabbit) Check(ctx context.Context) error {
+	_, err := r.Connection()
+	return err
+}
+
+func (r *Rabbit) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conn != nil {
+		_ = r.conn.Close()
+	}
+}
+
+// Factory reads AMQP_URL (amqp:// or amqps://). In production a connection to
+// another machine must use amqps:// (TLS). It does not dial at startup, so a
+// broker that is down shows up in readiness, not as a crash.
+func Factory(ctx context.Context, env deps.Env) (deps.Dependency, error) {
+	raw, ok := env.Lookup.String("AMQP_URL")
+	if !ok {
+		return nil, fmt.Errorf("AMQP_URL is required")
+	}
+	if _, err := amqp.ParseURI(raw); err != nil {
+		return nil, fmt.Errorf("parse AMQP_URL: %w", err)
+	}
+	if env.AppEnv == "production" {
+		if err := requireTLS(raw); err != nil {
+			return nil, err
+		}
+	}
+	return &Rabbit{url: raw}, nil
+}
+
+func requireTLS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parse AMQP_URL: %w", err)
+	}
+	if u.Scheme != "amqps" && !deps.IsLocalHost(u.Hostname()) {
+		return fmt.Errorf("production AMQP_URL must use amqps:// (TLS) unless it connects over loopback")
+	}
+	return nil
+}

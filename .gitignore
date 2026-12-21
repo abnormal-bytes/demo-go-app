@@ -27,9 +27,11 @@ tools/docker/postgres/data/
 .opencode/
 .qodo/
 
+# >>> postgres
 # Terraform: commit .terraform.lock.hcl, never state or real variable files
 terraform/.terraform/
 *.tfstate
 *.tfstate.*
 terraform/*.tfvars
 !terraform/terraform.tfvars.example
+# <<< postgres

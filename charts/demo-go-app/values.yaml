@@ -63,6 +63,7 @@ metaAuth:
   existingSecret: ""
   key: token
 
+# >>> postgres
 # Schema migrations, run as a Helm pre-install/pre-upgrade Job using the
 # `migrate` binary in the service image (same version as the code it migrates).
 # It applies the embedded migrations to an EXISTING database: it never creates
@@ -88,6 +89,7 @@ migrations:
   # the Job's main container exits.
   initContainers: []
   resources: {}
+# <<< postgres
 
 ports:
   app: 8080

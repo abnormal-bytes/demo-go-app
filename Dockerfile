@@ -30,18 +30,24 @@ ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
+ARG BUILD_TARGETS="./cmd/web"
+# >>> postgres
+ARG BUILD_TARGETS="./cmd/web ./cmd/migrate"
+# <<< postgres
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false \
 	-ldflags="-s -w -buildid= -X github.com/abnormal-bytes/demo-go-app/internal/version.Commit=${VCS_REF} -X github.com/abnormal-bytes/demo-go-app/internal/version.BuildTime=${BUILD_DATE}" \
-	-o /out/ ./cmd/web ./cmd/migrate
+	-o /out/ ${BUILD_TARGETS}
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
 ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 
 # A numeric UID lets Kubernetes verify runAsNonRoot; a user name cannot be verified.
-RUN apk add --no-cache ca-certificates \
+# `apk upgrade` picks up OS fixes newer than the pinned base image's digest.
+RUN apk upgrade --no-cache \
+	&& apk add --no-cache ca-certificates \
 	&& addgroup -S -g 10001 app \
 	&& adduser -S -u 10001 -G app app
 
@@ -52,8 +58,10 @@ LABEL org.opencontainers.image.title="demo-go-app" \
 
 # Templates and static assets are compiled into the binary.
 COPY --from=build-artifact /out/web /app/web
+# >>> postgres
 # Applies the embedded migrations; the chart runs it as a pre-upgrade Job.
 COPY --from=build-artifact /out/migrate /app/migrate
+# <<< postgres
 
 USER 10001:10001
 

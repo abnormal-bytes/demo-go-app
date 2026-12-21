@@ -189,6 +189,7 @@ func TestUnsafeConfigRejection(t *testing.T) {
 			env:  map[string]string{"DEPENDENCIES": "postgress"},
 			want: `unknown dependency "postgress"`,
 		},
+		// >>> postgres
 		{
 			name: "postgres requires DATABASE_URL",
 			env:  map[string]string{"DEPENDENCIES": "postgres"},
@@ -203,6 +204,7 @@ func TestUnsafeConfigRejection(t *testing.T) {
 			},
 			want: "sslmode=verify-full or verify-ca",
 		},
+		// <<< postgres
 	}
 
 	for _, tt := range tests {
@@ -218,6 +220,7 @@ func TestUnsafeConfigRejection(t *testing.T) {
 	}
 }
 
+// >>> postgres
 // A service with a declared dependency that is down must stay alive (liveness
 // passes) but not ready, and must say why in dependency_up.
 func TestUnreachableDependencyKeepsServiceUnready(t *testing.T) {
@@ -273,6 +276,8 @@ func TestPostgresDependencyBecomesReady(t *testing.T) {
 		t.Fatalf("metrics missing dependency_up 1 for postgres")
 	}
 }
+
+// <<< postgres
 
 func TestGracefulShutdown(t *testing.T) {
 	service := startManagedService(t)

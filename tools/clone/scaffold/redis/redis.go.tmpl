@@ -1,0 +1,60 @@
+// Package redis is the Redis dependency (DEPENDENCIES=redis), created by
+// `make clone`. Edit it freely: it is your code now.
+package redis
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"{{.Module}}/internal/deps"
+)
+
+const Name = "redis"
+
+// Redis exposes the client to code that needs it:
+//
+//	if r, ok := deps.As[*redis.Redis](registry, redis.Name); ok { client := r.Client() }
+type Redis struct {
+	client *goredis.Client
+}
+
+func (r *Redis) Name() string            { return Name }
+func (r *Redis) Client() *goredis.Client { return r.client }
+func (r *Redis) Check(ctx context.Context) error {
+	return r.client.Ping(ctx).Err()
+}
+func (r *Redis) Close() { _ = r.client.Close() }
+
+// Factory reads REDIS_URL (redis:// or rediss://). In production a connection to
+// another machine must use rediss:// (TLS). The client connects lazily, so a
+// Redis that is down at startup shows up in readiness, not as a crash.
+func Factory(ctx context.Context, env deps.Env) (deps.Dependency, error) {
+	raw, ok := env.Lookup.String("REDIS_URL")
+	if !ok {
+		return nil, fmt.Errorf("REDIS_URL is required")
+	}
+	opts, err := goredis.ParseURL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
+	}
+	if env.AppEnv == "production" {
+		if err := requireTLS(raw); err != nil {
+			return nil, err
+		}
+	}
+	return &Redis{client: goredis.NewClient(opts)}, nil
+}
+
+func requireTLS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parse REDIS_URL: %w", err)
+	}
+	if u.Scheme != "rediss" && !deps.IsLocalHost(u.Hostname()) {
+		return fmt.Errorf("production REDIS_URL must use rediss:// (TLS) unless it connects over loopback")
+	}
+	return nil
+}

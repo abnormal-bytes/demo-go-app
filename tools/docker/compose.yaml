@@ -1,13 +1,10 @@
-# Local development and CI infrastructure ONLY. Production databases (Cloud SQL
-# and similar) already exist; the service just gets a connection string.
-# Only what the service declares in
-# DEPENDENCIES is needed; `make run` with no DEPENDENCIES starts nothing here.
-#
-# Adding redis/rabbitmq for local work? Add a service below the same way and
-# see docs/dependencies.md.
+# Local development and CI infrastructure ONLY. Production dependencies (Cloud SQL,
+# managed Redis, ...) already exist; the service just gets a connection string.
+# `make run` starts everything here, so keep it to what DEPENDENCIES names.
 name: demo-go-app
 
 services:
+  # >>> postgres
   postgres:
     image: postgres:17-alpine
     environment:
@@ -24,6 +21,9 @@ services:
       interval: 2s
       timeout: 5s
       retries: 15
+  # <<< postgres
 
+# >>> postgres
 volumes:
   demo_go_app_dev_pgdata:
+# <<< postgres

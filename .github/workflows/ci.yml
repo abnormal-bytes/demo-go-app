@@ -19,9 +19,9 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -40,6 +40,7 @@ jobs:
       - name: Conformance (no database)
         run: make conformance
 
+  # >>> postgres
   integration:
     name: Integration (postgres)
     runs-on: ubuntu-latest
@@ -61,9 +62,9 @@ jobs:
     env:
       DATABASE_URL: postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -81,27 +82,84 @@ jobs:
 
       - name: Postgres dependency conformance
         run: make build && CONFORMANCE_BINARY=bin/web CONFORMANCE_DATABASE_URL="$DATABASE_URL" go test -count=1 ./internal/conformance
+  # <<< postgres
 
   chart:
     name: Helm chart
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
-      - run: make chart-lint
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Lint and render
+        run: make chart-lint
+      - name: Validate against Kubernetes schemas
+        run: make chart-validate
 
+  # >>> postgres
   terraform:
     name: Terraform
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
       - run: make terraform-check
+  # <<< postgres
 
   image:
     name: Container image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build runtime image
         run: make docker-build
+      - name: Scan for known vulnerabilities (fixable HIGH and CRITICAL)
+        run: make image-scan
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # scan the whole history, not just the latest commit
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - run: make secret-scan
+
+  # Installs the chart into a real cluster: catches what rendering cannot
+  # (Pod Security, probes, the Service actually answering).
+  kind:
+    name: Cluster test (kind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: azure/setup-helm@v5
+      - name: Install kind
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: make kind-test
+
+  # >>> template-only
+  # Generates sample services from this template and builds them.
+  clone:
+    name: Generate sample services
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - run: make clone-test
+  # <<< template-only

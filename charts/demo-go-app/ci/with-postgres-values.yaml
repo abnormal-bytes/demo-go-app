@@ -1,35 +1,11 @@
-# Exercises every optional template so `make chart-lint` renders them all.
+# Postgres on Cloud SQL (password-based): dependencies, secrets, the migration Job,
+# and the Auth Proxy sidecar. See cloudsql-iam-values.yaml for the IAM variant.
 config:
-  dependencies: [postgres, redis]
-  metaUI: true
-  uiEnabled: false
-  tracing:
-    exporter: otlp
-    sampleRatio: 0.1
+  dependencies: [postgres]
 env:
   DB_MAX_CONNS: "20"
-  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability:4318"
 secretEnv:
   - {name: DATABASE_URL, secretName: demo-db, key: url}
-  - {name: REDIS_URL, secretName: demo-redis, key: url}
-metaAuth:
-  existingSecret: demo-meta
-ingress:
-  enabled: true
-  className: nginx
-  tls:
-    - secretName: demo-tls
-      hosts: [demo-go-app.example.com]
-autoscaling:
-  enabled: true
-metrics:
-  serviceMonitor:
-    enabled: true
-    bearerTokenSecret: {name: demo-meta, key: token}
-networkPolicy:
-  metaIngressFrom:
-    - namespaceSelector:
-        matchLabels: {kubernetes.io/metadata.name: monitoring}
 migrations:
   enabled: true
   secretEnv:
@@ -49,4 +25,3 @@ sidecars:
   - name: cloud-sql-proxy
     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.0
     args: ["--private-ip", "proj:us-central1:demo"]
-    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}

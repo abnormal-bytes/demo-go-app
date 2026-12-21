@@ -241,3 +241,20 @@ func TestCheckLogsStateChangesNotEveryProbe(t *testing.T) {
 		t.Fatalf("logged recovery %d times; want 1:\n%s", got, logs.String())
 	}
 }
+
+func TestIsLocalHost(t *testing.T) {
+	for host, want := range map[string]bool{
+		"127.0.0.1":                   true,
+		"::1":                         true,
+		"localhost":                   true,
+		"/cloudsql/proj:region:inst":  true,
+		"10.1.2.3":                    false,
+		"db.example.test":             false,
+		"":                            false,
+		"127.0.0.1.evil.example.test": false,
+	} {
+		if got := IsLocalHost(host); got != want {
+			t.Errorf("IsLocalHost(%q) = %v; want %v", host, got, want)
+		}
+	}
+}

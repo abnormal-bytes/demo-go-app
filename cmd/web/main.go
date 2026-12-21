@@ -79,12 +79,15 @@ func realMain() error {
 		"meta_ui_enabled", cfg.Meta.UIEnabled,
 	)
 
-	// Handlers that need a database pull the typed dependency out here, for example:
+	// Handlers that need a dependency take it from the registry here (deps.As),
+	// for example a database pool; see docs/dependencies.md.
+	// >>> postgres
 	//
 	//	if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
 	//		models, _ := models.NewModels(pg.Pool())
 	//		...pass models to the handler constructor that needs them
 	//	}
+	// <<< postgres
 
 	readiness := systems.NewReadiness(cfg.ReadinessMode == config.ReadinessContinuous)
 	observability.RegisterReadiness(prometheus.DefaultRegisterer, readiness.IsReady)

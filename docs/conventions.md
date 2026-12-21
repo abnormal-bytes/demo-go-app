@@ -5,7 +5,9 @@ How this codebase is organised, and the rules every service built from it follow
 ## Layout
 
 ```
+<!-- >>> postgres -->
 cmd/migrate/        applies the embedded migrations to an existing database (ships in the image)
+<!-- <<< postgres -->
 cmd/web/
   main.go            composition root: config -> logger -> dependencies -> routers -> servers
   dependencies.go    THE place external dependencies are registered (see dependencies.md)
@@ -16,15 +18,27 @@ cmd/web/
 internal/
   config/            environment -> typed, validated, plain data (no I/O, no resources)
   envx/              typed env-var helpers shared by config and deps/*
-  deps/              Dependency interface, Registry (readiness + metrics), deps/postgres
+  deps/              Dependency interface, Registry (readiness + metrics), one package per dependency
+<!-- >>> postgres -->
   models/            data access over a small Queryer interface; error classification
+<!-- <<< postgres -->
   api/               JSON decoding, validation, error envelope, rate limiter
   auth/              password hashing, sessions, CSRF (opt-in; not wired by default)
   observability/     logger setup, trace propagation, security/audit events
   ui/                templ components (layouts, pages) and embedded static assets
+<!-- >>> postgres -->
   db/                embedded goose migrations (internal/db/migrations) and dev seed data
+<!-- <<< postgres -->
 charts/<service>/    Helm chart
+<!-- >>> postgres -->
 terraform/           this service's database, IAM identities and grants (the platform's Terraform lives elsewhere)
+<!-- <<< postgres -->
+<!-- >>> infra -->
+tools/docker/        docker compose for the dependencies, local development and CI only
+<!-- <<< infra -->
+<!-- >>> template-only -->
+tools/clone/         `make clone`: generates a new service from this template
+<!-- <<< template-only -->
 ```
 
 ## Two servers
@@ -46,15 +60,16 @@ Instead:
 4. **Each handler package takes only what it uses**, through a constructor with explicit fields, depending on small interfaces it defines itself (see `systems.Options` and `systems.Checker`). Handlers never receive `Config` or `router.Deps`.
 5. **No package-level mutable state.** No globals for readiness, pools or loggers. (The one exception is the Prometheus default registry, which is the library's convention.)
 
-Adding a handler that needs a database:
+Adding a handler that needs a dependency takes it from the registry in `main.go` and passes it down:
 
+<!-- >>> postgres -->
 ```go
-// main.go
 if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
     models, _ := models.NewModels(pg.Pool())
     d.Widgets = widgets.New(widgets.Options{Models: models, Logger: logger})
 }
 ```
+<!-- <<< postgres -->
 
 ## Middleware order
 
@@ -98,15 +113,32 @@ After editing a `.templ` file run `make generate`. Generated `*_templ.go` files 
 ## Tests
 
 - Unit tests next to the code. Handlers are tested with `httptest` and fakes for their small interfaces.
-- `make test-integration`: model tests against real Postgres.
-- `make conformance`: black-box tests of the built binary (security headers, API contract, config rejection, graceful shutdown, readiness with an unreachable dependency). Needs no database. `make conformance-postgres` adds the postgres dependency check.
+<!-- >>> postgres -->
+- `make test-integration`: model tests against real Postgres. `make conformance-postgres` adds the postgres dependency check.
+<!-- <<< postgres -->
+- `make conformance`: black-box tests of the built binary (security headers, API contract, config rejection, graceful shutdown).
 - `make verify`: gofmt, templ generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec. Tool versions are pinned in the Makefile.
+- `make kind-test`: installs the image and chart into a local kind cluster. CI runs it too.
 
+<!-- >>> template-only -->
 ## Starting a new service from this template
 
-1. Copy the repo; replace `demo-go-app` everywhere (module path in `go.mod`, imports, `Makefile` `APP_NAME`/`VERSION_PKG`, `Dockerfile` ldflags and labels, `charts/demo-go-app` directory and `Chart.yaml`, `tools/docker/compose.yaml`, default `SERVICE_NAME` in `internal/config`). A single `grep -rl demo-go-app .` finds them all.
-2. Delete `cmd/web/handlers/referenceapi` and the reference route; add your handlers.
-3. Decide `DEPENDENCIES` and, if any, follow [dependencies.md](dependencies.md).
-4. Decide UI: keep htmx/templ, or `UI_ENABLED=false` and delete the pages package.
-5. Replace `SECURITY.md`'s placeholder contact.
-6. Run `make verify conformance chart-lint`.
+```sh
+make clone NAME=acme/billing DEPS=postgres,redis,rabbitmq   # DEPS is optional; rmq works for rabbitmq
+```
+
+This copies the committed files into `../billing`, renames the service everywhere (module path, chart, image, Terraform `service_name`), keeps or strips each dependency, scaffolds the Redis and RabbitMQ code, builds and tests the result, then creates `acme/billing` on GitHub with the `gh` CLI and pushes it. Add `VISIBILITY=internal|public`, `DIR=path`, or `GITHUB=false` to only generate the directory. The repository name is the service name, so it must be 3-20 lowercase letters, digits and hyphens. With no `DEPS` the service has none (nothing is guessed).
+
+How it decides what to keep: blocks in this repo between `>>> postgres` and `<<< postgres` comments belong to one dependency (`infra` means any dependency, `template-only` means this repo). The generator keeps a block when that feature is selected and deletes it otherwise, so **when you change something Postgres-specific, keep it inside its markers**; `go test ./tools/clone` fails on a malformed marker and `make clone-test` generates and builds sample services. A generated service records its origin in `.template-origin`; there is no automatic way to pull later template changes into it, so compare against that commit when you want them.
+<!-- <<< template-only -->
+
+## Before you ship
+
+1. Replace the reference code: `cmd/web/handlers/referenceapi`, its route, and the demo page.
+<!-- >>> postgres -->
+2. Replace `internal/models` and `internal/db/migrations` with your schema.
+<!-- <<< postgres -->
+3. Decide the UI: keep htmx/templ, or set `UI_ENABLED=false` and delete the pages package.
+4. Replace the placeholder contact in `SECURITY.md`.
+5. Turn on branch protection for `main` and require the CI checks.
+6. Run `make verify conformance chart-lint kind-test`.

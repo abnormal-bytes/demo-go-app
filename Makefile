@@ -1,4 +1,18 @@
-.PHONY: help fmt fmt-check generate templ build run test test-integration conformance conformance-postgres generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean compose-up compose-down compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template terraform-check kind-test kind-down
+# >>> template-only
+# Blocks between ">>> name" and "<<< name" belong to one dependency (or "infra" =
+# any dependency, "template-only" = this template repo). `make clone` keeps or
+# strips them; see tools/clone.
+# <<< template-only
+.PHONY: help fmt fmt-check generate templ build run test conformance generated-drift-check vet lint staticcheck golangci-lint vulncheck security-scan verify clean secret-scan image-scan chart-validate docker-build docker-build-test docker-build-verify docker-build-debug docker-run docker-push chart-lint chart-template kind-test kind-down
+# >>> infra
+.PHONY: compose-up compose-down
+# <<< infra
+# >>> postgres
+.PHONY: test-integration conformance-postgres compose-reset-db db-seed-dev db-wait migrate-up migrate-down migrate-status terraform-check
+# <<< postgres
+# >>> template-only
+.PHONY: clone clone-test
+# <<< template-only
 
 APP_NAME := demo-go-app
 CMD_PATH := ./cmd/web
@@ -14,18 +28,41 @@ GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 TEMPL ?= templ
+KUBECONFORM ?= go run github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+GITLEAKS ?= go run github.com/zricethezav/gitleaks/v8@v8.30.1
+TRIVY_IMAGE ?= aquasec/trivy:0.65.0
+KUBERNETES_VERSION ?= 1.31.0
 
+# >>> infra
 COMPOSE_FILE ?= tools/docker/compose.yaml
+# <<< infra
+# >>> postgres
 DATABASE_URL ?= postgres://testuser:testpassword@localhost:15432/demo-go-app?sslmode=disable
+# <<< postgres
 
-# make run DEPENDENCIES=postgres starts the dev database and enables the postgres
-# dependency. With no DEPENDENCIES the service runs on its own.
+# Which dependencies `make run` enables (and starts locally with docker compose).
+# Empty means the service runs on its own.
 DEPENDENCIES ?=
 # make run TRACES=console prints spans to stderr; TRACES=otlp sends them to OTEL_EXPORTER_OTLP_ENDPOINT.
 TRACES ?=
-ifneq ($(findstring postgres,$(DEPENDENCIES)),)
-RUN_PREREQS := compose-up migrate-up
+
+# Environment for `make run`. Each dependency adds its own settings below.
+DEV_ENV := PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" OTEL_TRACES_EXPORTER="$(TRACES)"
+# >>> postgres
+DEV_ENV += DATABASE_URL="$(DATABASE_URL)"
+# <<< postgres
+
+RUN_PREREQS :=
+# >>> infra
+ifneq ($(strip $(DEPENDENCIES)),)
+RUN_PREREQS += compose-up
 endif
+# <<< infra
+# >>> postgres
+ifneq ($(findstring postgres,$(DEPENDENCIES)),)
+RUN_PREREQS += migrate-up
+endif
+# <<< postgres
 
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
@@ -42,25 +79,35 @@ CONFORMANCE_BINARY ?= $(BINARY)
 
 help:
 	@echo "Available targets:"
-	@echo "  make run                      Run the service on its own (no dependencies)"
-	@echo "  make run DEPENDENCIES=postgres  Start dev Postgres, migrate, and run with it"
+	@echo "  make run                      Run the service ($(if $(strip $(DEPENDENCIES)),with $(DEPENDENCIES),on its own, no dependencies))"
 	@echo "  make run TRACES=console       Run with spans printed to stderr (or TRACES=otlp)"
-	@echo "  make build                    Build the web binary"
+	@echo "  make build                    Build the binaries"
 	@echo "  make generate                 Generate Go code from templ components"
 	@echo "  make test                     Run all Go tests"
-	@echo "  make test-integration         Run integration tests against the dev Postgres"
-	@echo "  make conformance              Black-box tests against the built binary (no database needed)"
-	@echo "  make conformance-postgres     Same, plus the postgres dependency test"
+	@echo "  make conformance              Black-box tests against the built binary"
 	@echo "  make verify                   Format check, generate, test, lint, vuln check, security scan"
 	@echo "  make fmt / fmt-check          Format / check formatting"
-	@echo "  make compose-up/down/reset-db Manage the dev database"
+# >>> infra
+	@echo "  make compose-up/down          Start/stop the local dependencies"
+# <<< infra
+# >>> postgres
+	@echo "  make test-integration         Integration tests against the dev Postgres"
+	@echo "  make conformance-postgres     Conformance, plus the postgres dependency test"
+	@echo "  make compose-reset-db         Drop the dev database"
 	@echo "  make migrate-up/down/status   Run the embedded migrations (cmd/migrate) on the dev DB"
 	@echo "  make db-seed-dev              Apply development seed data"
+	@echo "  make terraform-check          Format-check and validate terraform/"
+# <<< postgres
 	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
-	@echo "  make chart-lint               Lint and render the Helm chart"
+	@echo "  make chart-lint               Lint and render the Helm chart, and validate it against Kubernetes schemas"
+	@echo "  make secret-scan              Scan the repository history for committed secrets"
+	@echo "  make image-scan               Scan the built image for known vulnerabilities (HIGH and CRITICAL)"
 	@echo "  make kind-test                Build, load into a kind cluster, install the chart, smoke test"
 	@echo "  make kind-down                Delete the kind cluster"
-	@echo "  make terraform-check          Format-check and validate terraform/"
+# >>> template-only
+	@echo "  make clone NAME=org/repo [DEPS=postgres,redis,rabbitmq]   Create a new service repo from this template"
+	@echo "  make clone-test               Generate sample services and build them"
+# <<< template-only
 
 fmt:
 	gofmt -w .
@@ -81,22 +128,28 @@ templ: generate
 build: templ
 	mkdir -p $(BIN_DIR)
 	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BINARY) $(CMD_PATH)
+# >>> postgres
 	GOCACHE=$(GOCACHE) go build $(GO_BUILD_FLAGS) -ldflags="$(GO_LDFLAGS)" -o $(BIN_DIR)/migrate ./cmd/migrate
+# <<< postgres
 
 run: templ $(RUN_PREREQS)
-	GOCACHE=$(GOCACHE) PORT=$(PORT) DEPENDENCIES="$(DEPENDENCIES)" OTEL_TRACES_EXPORTER="$(TRACES)" DATABASE_URL="$(DATABASE_URL)" go run $(CMD_PATH)
+	GOCACHE=$(GOCACHE) $(DEV_ENV) go run $(CMD_PATH)
 
 test: templ
 	GOCACHE=$(GOCACHE) go test ./...
 
+# >>> postgres
 test-integration: migrate-up
 	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go test -count=1 -tags=integration ./internal/models ./cmd/migrate
 
+# <<< postgres
 conformance: build
 	GOCACHE=$(GOCACHE) CONFORMANCE_BINARY="$(CONFORMANCE_BINARY)" go test -count=1 ./internal/conformance
 
+# >>> postgres
 conformance-postgres: build migrate-up
 	GOCACHE=$(GOCACHE) CONFORMANCE_BINARY="$(CONFORMANCE_BINARY)" CONFORMANCE_DATABASE_URL="$(DATABASE_URL)" go test -count=1 ./internal/conformance
+# <<< postgres
 
 generated-drift-check:
 	./tools/check-generated-drift.sh
@@ -123,12 +176,16 @@ verify: fmt-check generate test lint staticcheck golangci-lint vulncheck securit
 clean:
 	rm -f $(BINARY) $(BIN_DIR)/migrate
 
+# >>> infra
+# Local dependencies (docker compose). Only what DEPENDENCIES names is needed.
 compose-up:
-	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
+	docker compose -f $(COMPOSE_FILE) up -d --wait
 
 compose-down:
 	docker compose -f $(COMPOSE_FILE) down
+# <<< infra
 
+# >>> postgres
 compose-reset-db:
 	docker compose -f $(COMPOSE_FILE) down -v
 
@@ -145,6 +202,7 @@ migrate-down: db-wait
 
 migrate-status: db-wait
 	GOCACHE=$(GOCACHE) DATABASE_URL="$(DATABASE_URL)" go run ./cmd/migrate status
+# <<< postgres
 
 docker-build:
 	docker build -f $(DOCKERFILE) --target runtime --build-arg VCS_REF=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_TIME) -t $(IMAGE_NAME) .
@@ -171,19 +229,41 @@ docker-push:
 
 chart-lint:
 	helm lint $(CHART_DIR)
-	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml
+	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/full-values.yaml
 	helm template $(APP_NAME) $(CHART_DIR) >/dev/null
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/full-values.yaml >/dev/null
+# >>> postgres
+	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml >/dev/null
 	helm lint $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml
 	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml >/dev/null
+# <<< postgres
+
+# Validates the rendered manifests against the Kubernetes API schemas (CRDs such
+# as ServiceMonitor have no schema here and are skipped).
+chart-validate:
+	helm template $(APP_NAME) $(CHART_DIR) | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/full-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
+# >>> postgres
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/with-postgres-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
+	helm template $(APP_NAME) $(CHART_DIR) -f $(CHART_DIR)/ci/cloudsql-iam-values.yaml | $(KUBECONFORM) -strict -ignore-missing-schemas -kubernetes-version $(KUBERNETES_VERSION) -summary
+# <<< postgres
 
 chart-template:
 	helm template $(APP_NAME) $(CHART_DIR)
 
+secret-scan:
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GITLEAKS) git --no-banner --redact .
+
+image-scan:
+	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress $(IMAGE_NAME)
+
+# >>> postgres
 terraform-check:
 	terraform -chdir=terraform fmt -check -recursive
 	terraform -chdir=terraform init -backend=false -input=false >/dev/null
 	terraform -chdir=terraform validate
+# <<< postgres
 
 # Local cluster test: the same image and chart that production uses, standalone
 # (no dependencies). KIND_CONFIG is optional, e.g. a kind config that pins the
@@ -203,3 +283,16 @@ kind-test: docker-build
 
 kind-down:
 	kind delete cluster --name $(KIND_CLUSTER)
+
+# >>> template-only
+# Create a new service from this template (see tools/clone):
+#   make clone NAME=acme/billing DEPS=postgres,redis,rabbitmq
+# Add VISIBILITY=internal|public, DIR=../somewhere, or GITHUB=false to only generate.
+clone:
+	@test -n "$(NAME)" || { echo "usage: make clone NAME=org/repo [DEPS=postgres,redis,rabbitmq] [VISIBILITY=private] [DIR=path] [GITHUB=false]"; exit 2; }
+	go run ./tools/clone -name "$(NAME)" -deps "$(DEPS)" -visibility "$(or $(VISIBILITY),private)" $(if $(DIR),-dir "$(DIR)") $(if $(filter false,$(GITHUB)),-github=false)
+
+# Generates sample services, then builds and tests them (needs network and git).
+clone-test:
+	CLONE_E2E=1 go test -count=1 -v ./tools/clone
+# <<< template-only
