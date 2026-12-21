@@ -107,6 +107,7 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 			// Nothing of the template's identity may survive, except the origin record.
 			assertNoTemplateLeftovers(t, opts.Dir)
 			assertMarkdownLinksResolve(t, opts.Dir)
+			assertGovernanceFiles(t, opts.Dir)
 
 			// The result is a git repository with one commit on main.
 			log, err := gitOutput(context.Background(), opts.Dir, "log", "--oneline")
@@ -117,10 +118,42 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 	}
 }
 
+// A generated service is not the template: it keeps the template's attribution
+// and its generic pull request template, but not its license, owners, maintainer
+// or security contact.
+func assertGovernanceFiles(t *testing.T, dir string) {
+	t.Helper()
+	read := func(path string) string {
+		raw, err := os.ReadFile(filepath.Join(dir, path)) // #nosec G304 -- inside the test's temp dir
+		if err != nil {
+			t.Errorf("missing %s: %v", path, err)
+		}
+		return string(raw)
+	}
+	for _, gone := range []string{"LICENSE", "CONTRIBUTING.md", ".github/CODEOWNERS"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); err == nil {
+			t.Errorf("%s belongs to the template and must not be copied", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".github", "pull_request_template.md")); err != nil {
+		t.Error("the pull request template should be kept")
+	}
+	if got := read("SECURITY.md"); !strings.Contains(got, "security@example.com") || !strings.Contains(got, "Replace the placeholder") {
+		t.Errorf("SECURITY.md should be a placeholder, got:\n%s", got)
+	}
+	notice := read("NOTICE")
+	for _, want := range []string{"MIT License", "Christopher Wozniak", "Permission is hereby granted", "does not license this service"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("NOTICE does not contain %q", want)
+		}
+	}
+}
+
 func assertNoTemplateLeftovers(t *testing.T, dir string) {
 	t.Helper()
-	for _, needle := range []string{"demo-go-app", "demo_go_app", ">>> ", "<<< "} {
-		cmd := exec.Command("grep", "-rIl", "--exclude-dir=.git", "--exclude=go.sum", "--exclude=.template-origin", "--exclude=README.md", needle, dir) // #nosec G204 -- fixed arguments
+	// The template's maintainer contact must never leak into a generated service.
+	for _, needle := range []string{"demo-go-app", "demo_go_app", ">>> ", "<<< ", "wozniak@", "cwoz117"} {
+		cmd := exec.Command("grep", "-rIl", "--exclude-dir=.git", "--exclude=go.sum", "--exclude=.template-origin", "--exclude=README.md", "--exclude=NOTICE", needle, dir) // #nosec G204 -- fixed arguments
 		if out, _ := cmd.Output(); len(bytes.TrimSpace(out)) > 0 {
 			t.Errorf("%q still appears in:\n%s", needle, out)
 		}

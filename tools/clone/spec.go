@@ -95,6 +95,8 @@ type Spec struct {
 	SourceCommit string
 	Deps         []string
 	Enabled      map[string]bool // features kept in the generated service
+	// License is the template repository's license text, credited in NOTICE.
+	License string
 }
 
 func newSpec(org, repo, templateModule, commit string, deps []string) Spec {

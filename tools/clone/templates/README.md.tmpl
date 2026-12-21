@@ -36,8 +36,8 @@ Requires Go, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cm
 ## Next steps for a new service
 
 1. Replace the reference code: `cmd/web/handlers/referenceapi` and `internal/ui/pages`{{if .Enabled.postgres}}, and `internal/models` plus `internal/db/migrations` with your own schema{{end}}.
-2. Set the real contact in `SECURITY.md`.
-3. Turn on branch protection for `main` and require the CI checks.
+2. Set the real contact in `SECURITY.md` (it starts as a placeholder), add `.github/CODEOWNERS`, and add your own `LICENSE` or proprietary notice. Keep `NOTICE`: it credits the template, as its license requires.
+3. Turn on branch protection for `main`: require the CI checks and code-owner review.
 4. Release with `git tag v0.1.0 && git push origin v0.1.0`: CI runs, then a signed multi-arch image with an SBOM is published to GHCR (see [docs/kubernetes.md](docs/kubernetes.md#releases)).
 {{- if .Enabled.postgres}}
 5. Provision the database access: `terraform/stacks/<env>/main.tf`: set the values, then `terraform apply` (see [docs/provisioning.md](docs/provisioning.md)).

@@ -94,3 +94,13 @@ make chart-validate      # check the rendered manifests against Kubernetes schem
 - [Compliance](docs/compliance.md): what the template covers for SOC 2 / ISO 27001, and open gaps
 - [Provisioning](docs/provisioning.md): what a service needs from infrastructure, with IAM-only (no passwords) Cloud SQL via `terraform/`, plus RDS, self-hosted and non-Postgres options
 - [Database](docs/database.md): connecting to Cloud SQL, roles, migrations, models
+
+## Using this template
+
+`make clone` generates a new service from this repository (see [docs/conventions.md](docs/conventions.md)). The generated service is yours: it gets its own README, a placeholder `SECURITY.md`, and no `LICENSE`, `CODEOWNERS` or `CONTRIBUTING.md` of this repository, so add your own. It also gets a `NOTICE` file crediting this template; keep it.
+
+Changes to this repository are described in [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). You may use, modify and distribute this template, including in closed-source and commercial software, provided you keep the copyright notice and licence text with the parts you use. In a generated service that is the `NOTICE` file, which `make clone` writes for you.

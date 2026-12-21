@@ -1,0 +1,10 @@
+# Code owners are asked to review every change that touches their paths. To make
+# that a rule rather than a request, turn on "Require review from Code Owners"
+# in the branch protection settings for main.
+#
+# The last matching pattern wins, so give sensitive areas their own owners below
+# the catch-all as the team grows, for example:
+#   /internal/auth/   @abnormal-bytes/security
+#   /terraform/       @abnormal-bytes/platform
+
+* @cwoz117

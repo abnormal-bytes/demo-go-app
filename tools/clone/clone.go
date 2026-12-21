@@ -37,8 +37,11 @@ var prune = map[string][]string{
 		"charts/" + templateName + "/ci/egress-values.yaml",
 		"docs/database.md", "docs/provisioning.md",
 	},
-	"infra":         {"tools/docker/"},
-	"template-only": {"tools/clone/"},
+	"infra": {"tools/docker/"},
+	// The template's own governance files: a generated service has its own owners
+	// and maintainers, and must not inherit the template author's contact. Its
+	// LICENSE and SECURITY.md are handled in generate (as NOTICE and a placeholder).
+	"template-only": {"tools/clone/", "CONTRIBUTING.md", ".github/CODEOWNERS"},
 }
 
 // Clone generates the service, optionally verifies it, and optionally creates and
@@ -128,7 +131,17 @@ func generate(ctx context.Context, source, dest string, spec Spec) error {
 	replacer := spec.replacer()
 
 	for _, rel := range files {
-		if prunedFor(rel, spec.Enabled) || rel == "README.md" {
+		if rel == "LICENSE" {
+			// Not copied as the service's license: the service is not MIT-licensed
+			// because the template is. Its text goes into NOTICE as attribution.
+			raw, err := os.ReadFile(filepath.Join(source, "LICENSE")) // #nosec G304 -- listed by git ls-files
+			if err != nil {
+				return err
+			}
+			spec.License = strings.TrimSpace(string(raw))
+			continue
+		}
+		if prunedFor(rel, spec.Enabled) || rel == "README.md" || rel == "SECURITY.md" {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(rel))) // #nosec G304 -- listed by git ls-files
@@ -204,6 +217,22 @@ func writeGenerated(dest string, spec Spec) error {
 	}
 	if err := writeFile(filepath.Join(dest, "README.md"), readme, 0o644); err != nil {
 		return err
+	}
+	security, err := render("templates/SECURITY.md.tmpl", spec)
+	if err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(dest, "SECURITY.md"), security, 0o644); err != nil {
+		return err
+	}
+	if spec.License != "" { // a template without a license has nothing to credit
+		notice, err := render("templates/NOTICE.tmpl", spec)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(filepath.Join(dest, "NOTICE"), notice, 0o644); err != nil {
+			return err
+		}
 	}
 	origin := fmt.Sprintf("# Written by make clone: where this service started.\ntemplate: %s\ncommit: %s\ndependencies: [%s]\n",
 		spec.TemplateMod, spec.SourceCommit, strings.Join(spec.Deps, ", "))
@@ -288,7 +317,7 @@ func printNextSteps(out io.Writer, spec Spec, dest string, pushed bool) {
 	if !pushed {
 		fmt.Fprintf(out, "  gh repo create %s/%s --private --source . --push   # when you are ready to publish\n", spec.Org, spec.Repo)
 	}
-	fmt.Fprintln(out, "\nThen: enable branch protection on main, set the contact in SECURITY.md, and replace the reference handlers.")
+	fmt.Fprintln(out, "\nThen: enable branch protection on main, set the contact in SECURITY.md, add .github/CODEOWNERS and your own LICENSE, and replace the reference handlers.")
 	if spec.Enabled["postgres"] {
 		fmt.Fprintln(out, "Database access: see terraform/ and docs/provisioning.md.")
 	}

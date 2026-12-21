@@ -2,7 +2,8 @@
 
 ## Reporting a Vulnerability
 
-Report suspected vulnerabilities privately to `security@example.com`.
+Report suspected vulnerabilities privately by email to
+[christopher.wozniak@outlook.com](mailto:christopher.wozniak@outlook.com).
 
 Include:
 
@@ -18,5 +19,3 @@ Do not open a public issue for an unpatched vulnerability.
 - acknowledge receipt within 2 business days
 - provide an initial triage decision within 5 business days
 - coordinate disclosure timing with the reporter after a fix or mitigation exists
-
-Replace the placeholder contact and timelines before organizational adoption.

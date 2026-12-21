@@ -156,7 +156,7 @@ How it decides what to keep: blocks in this repo between `>>> postgres` and `<<<
 2. Replace `internal/models` and `internal/db/migrations` with your schema.
 <!-- <<< postgres -->
 3. Decide the UI: keep htmx/templ, or set `UI_ENABLED=false` and delete the pages package.
-4. Replace the placeholder contact in `SECURITY.md`.
-5. Turn on branch protection for `main` and require the CI checks.
+4. Replace the placeholder contact in `SECURITY.md`, add `.github/CODEOWNERS`, and add your own `LICENSE` or proprietary notice (keep `NOTICE`, which credits the template).
+5. Turn on branch protection for `main`: require the CI checks and code-owner review.
 6. Run `make verify conformance chart-lint kind-test`.
 7. Cut the first release with `git tag v0.1.0 && git push origin v0.1.0` and confirm the image publishes.
