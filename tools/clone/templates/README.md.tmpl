@@ -22,7 +22,7 @@ A Go service built from [{{.TemplateMod}}](https://{{.TemplateMod}}): net/http, 
 
 ```sh
 make run          # start{{if .Deps}} {{join .Deps ", "}} locally and{{end}} the service on :8080 (management plane on :8081)
-make test         # unit tests
+make test         # unit tests (race detector, shuffled order)
 make verify       # what CI runs: format, tests, lint, vulnerability and security scans
 make kind-test    # build the image and install the chart into a local kind cluster
 ```
@@ -38,8 +38,9 @@ Requires Go, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cm
 1. Replace the reference code: `cmd/web/handlers/referenceapi` and `internal/ui/pages`{{if .Enabled.postgres}}, and `internal/models` plus `internal/db/migrations` with your own schema{{end}}.
 2. Set the real contact in `SECURITY.md`.
 3. Turn on branch protection for `main` and require the CI checks.
+4. Release with `git tag v0.1.0 && git push origin v0.1.0`: CI runs, then a signed multi-arch image with an SBOM is published to GHCR (see [docs/kubernetes.md](docs/kubernetes.md#releases)).
 {{- if .Enabled.postgres}}
-4. Provision the database access: `terraform/stacks/<env>/main.tf`: set the values, then `terraform apply` (see [docs/provisioning.md](docs/provisioning.md)).
+5. Provision the database access: `terraform/stacks/<env>/main.tf`: set the values, then `terraform apply` (see [docs/provisioning.md](docs/provisioning.md)).
 {{- end}}
 
 Created from `{{.TemplateMod}}@{{.SourceCommit}}` (recorded in `.template-origin`).
