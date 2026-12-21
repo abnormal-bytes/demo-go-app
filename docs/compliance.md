@@ -11,7 +11,9 @@ This template can supply technical evidence for a SOC 2 or ISO/IEC 27001 program
 | Secure HTTP defaults: security headers, body limits, timeouts, panic recovery | `cmd/web/middleware` |
 | Identity over secrets: prefer Workload Identity and IAM authentication to stored credentials | [security.md](security.md) |
 | Logging and monitoring: request IDs, metrics, tracing | [observability.md](observability.md) |
-| Change control: tests, conformance, generated-code drift check, one `make verify`, chart schema validation and a kind install, all in CI | `Makefile`, `.github/workflows/ci.yml` |
+| Change control: race-detector tests with a coverage floor, conformance, generated-code drift check, one `make verify`, chart schema validation and a kind install, all in CI; actions pinned by commit SHA | `Makefile`, `.github/workflows/ci.yml` |
+| Release integrity: tag-triggered build, SBOM, build provenance, keyless signature, version from the git tag | `.github/workflows/release.yml` |
+| Data safety: the database resource is abandoned, not dropped, if removed from Terraform; cloud IAM roles are scoped to the one instance; migrations that break the running release fail a test | `terraform/`, `internal/db/migrations_test.go` |
 | Vulnerability management: govulncheck, gosec, staticcheck, golangci-lint, image scan (fixable HIGH/CRITICAL), secret scan, Dependabot | `make verify`, `make image-scan`, `make secret-scan`, `.github/dependabot.yml` |
 | Hardened runtime: pinned base image digest, non-root, read-only filesystem, dropped capabilities | `Dockerfile`, `charts/` |
 
@@ -19,11 +21,11 @@ This template can supply technical evidence for a SOC 2 or ISO/IEC 27001 program
 
 - [ ] Replace the placeholder contact and timelines in `SECURITY.md`.
 - [ ] Require CI on `main` with branch protection and a reviewer (CI runs; nothing enforces it yet).
-- [ ] Publish the image with an SBOM and a signature (needs your registry).
-- [ ] Define SLOs and alerts (starter queries are in [observability.md](observability.md)).
+- [ ] Confirm the release workflow on a real tag (it publishes to GHCR with an SBOM, provenance and a cosign signature, but has not been run yet), and verify the signature in your deploy pipeline or admission controller.
+- [ ] Define SLOs and tune alerts (the chart ships starter rules: `metrics.prometheusRule.enabled`; thresholds are generic).
 - [ ] Define RTO/RPO and a restore-test runbook with the database owner.
 - [ ] Add a pull request template asking about config, migration, auth and data-classification changes.
-- [ ] Add an egress NetworkPolicy once the service's outbound destinations are known.
+- [ ] Turn on `networkPolicy.egress` once the service's outbound destinations are known (examples in `charts/demo-go-app/ci/egress-values.yaml`).
 - [ ] Per service: data classification and retention, incident-response owner.
 
 ## What the organization supplies

@@ -11,7 +11,7 @@ cmd/migrate/        applies the embedded migrations to an existing database (shi
 cmd/web/
   main.go            composition root: config -> logger -> dependencies -> routers -> servers
   dependencies.go    THE place external dependencies are registered (see dependencies.md)
-  server.go          listeners, graceful shutdown, drain
+  server.go          listeners, workers, graceful shutdown, drain
   router/            AppMux and MetaMux: routes + middleware chain
   handlers/<feature> one package per feature; small, explicit constructors
   middleware/        net/http middleware (headers, limits, logging, metrics, tracing, recovery)
@@ -19,11 +19,12 @@ internal/
   config/            environment -> typed, validated, plain data (no I/O, no resources)
   envx/              typed env-var helpers shared by config and deps/*
   deps/              Dependency interface, Registry (readiness + metrics), one package per dependency
+  worker/            supervised background workers (queue consumers, schedulers) that run beside the servers
 <!-- >>> postgres -->
   models/            data access over a small Queryer interface; error classification
 <!-- <<< postgres -->
   api/               JSON decoding, validation, error envelope, rate limiter
-  auth/              password hashing, sessions, CSRF (opt-in; not wired by default)
+  auth/              bearer-token (JWT) verification for Okta/Auth0 (opt-in: OIDC_ISSUER); authtest/ is a fake provider for tests
   observability/     logger setup, trace propagation, security/audit events
   ui/                templ components (layouts, pages) and embedded static assets
 <!-- >>> postgres -->
@@ -83,9 +84,24 @@ if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {
 | `LogRequest` | Wraps recovery, so a panicking request still gets a log line with status 500. |
 | `CommonHeaders` | Outside recovery and timeout, so 500s and timeouts carry security headers. |
 | `RecoverPanic` | Outside the timeout so it catches handler panics that `TimeoutHandler` re-raises. |
-| `RouteTimeout` (5s), `LimitRequestBody` (1 MiB) | Closest to the handler. |
+| `RouteTimeout` (`REQUEST_TIMEOUT`, 5s), `LimitRequestBody` (`MAX_REQUEST_BODY_BYTES`, 1 MiB) | Closest to the handler. |
 
-`RouteTimeout` wraps `http.TimeoutHandler`, which cannot stream, flush or hijack. A service that needs SSE, websockets or large uploads must mount those routes outside it.
+`RouteTimeout` wraps `http.TimeoutHandler`, which cannot stream, flush or hijack. A service that needs SSE, websockets or long-running requests sets `REQUEST_TIMEOUT=0s` (and raises `WRITE_TIMEOUT` if responses take long to write); the timeout is then off for the whole app server, so enforce deadlines in those handlers yourself. `REQUEST_TIMEOUT` must stay below `WRITE_TIMEOUT`, or the 503 could not be written.
+
+## Background workers
+
+A service that consumes a queue, runs a schedule or reconciles state implements `worker.Worker` (or wraps a function with `worker.Func`) and adds it to the `workers` slice in `cmd/web/main.go`. The service then:
+
+- starts it with the servers and gives it a context that is cancelled when shutdown begins (immediately: a consumer has no load balancer to drain), then waits for it to return within `SHUTDOWN_TIMEOUT`;
+- treats a worker that returns an error, panics, or returns before shutdown as fatal and exits non-zero, so Kubernetes restarts the pod instead of leaving one that looks ready but has stopped consuming.
+
+```go
+workers = append(workers, worker.Func("orders-consumer", func(ctx context.Context) error {
+    return consumer.Run(ctx) // returns when ctx is cancelled
+}))
+```
+
+The dependency a worker needs (a broker connection, a pool) comes from the registry like a handler's does. A worker-only service sets `UI_ENABLED=false` and leaves the API routes empty; the management server and its probes work unchanged.
 
 ## Metrics, logs, traces
 
@@ -117,7 +133,8 @@ After editing a `.templ` file run `make generate`. Generated `*_templ.go` files 
 - `make test-integration`: model tests against real Postgres. `make conformance-postgres` adds the postgres dependency check.
 <!-- <<< postgres -->
 - `make conformance`: black-box tests of the built binary (security headers, API contract, config rejection, graceful shutdown).
-- `make verify`: gofmt, templ generate, tests, vet, staticcheck, golangci-lint, govulncheck, gosec. Tool versions are pinned in the Makefile.
+- `make test` runs everything with the race detector and shuffled order; `make cover` adds a coverage floor over hand-written code (`COVER_MIN`, default 80%; raise it as coverage grows, do not lower it to land a change). Parsers that read untrusted input have fuzz targets (`go test -fuzz=FuzzParseHash ./internal/auth`; `-fuzz=FuzzDecodeJSON ./internal/api`) whose seed cases run in every normal test run.
+- `make verify`: gofmt, templ generate, `make cover`, vet, staticcheck, golangci-lint (including errorlint, noctx, bodyclose, sloglint), govulncheck, gosec. Tool versions are pinned in the Makefile.
 - `make kind-test`: installs the image and chart into a local kind cluster. CI runs it too.
 
 <!-- >>> template-only -->
@@ -142,3 +159,4 @@ How it decides what to keep: blocks in this repo between `>>> postgres` and `<<<
 4. Replace the placeholder contact in `SECURITY.md`.
 5. Turn on branch protection for `main` and require the CI checks.
 6. Run `make verify conformance chart-lint kind-test`.
+7. Cut the first release with `git tag v0.1.0 && git push origin v0.1.0` and confirm the image publishes.
