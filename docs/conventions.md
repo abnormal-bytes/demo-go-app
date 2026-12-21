@@ -30,7 +30,7 @@ terraform/           this service's database, IAM identities and grants (the pla
 ## Two servers
 
 - **App server** (`PORT`, default 8080): your service. Public.
-- **Meta server** (`META_HOST:META_PORT`, default 127.0.0.1:8081): `/healthz`, `/readyz`, `/metrics`, `/version`, optional `/status` page. Never exposed publicly. `/healthz` and `/readyz` are open (they only say up or down) so probes need no credentials; everything else requires `META_AUTH_TOKEN` when one is set.
+- **Meta server** (`META_HOST:META_PORT`, default 127.0.0.1:8081): `/healthz`, `/readyz` (ready once dependencies have passed at startup), `/metrics`, `/version`, optional `/status` page. Never exposed publicly. `/healthz` and `/readyz` are open (they only say up or down) so probes need no credentials; everything else requires `META_AUTH_TOKEN` when one is set.
 
 A service runs with just these two servers and nothing else. External systems are opt-in (`DEPENDENCIES`).
 

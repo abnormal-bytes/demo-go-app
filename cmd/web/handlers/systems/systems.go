@@ -16,17 +16,39 @@ import (
 	"github.com/abnormal-bytes/demo-go-app/internal/version"
 )
 
-// Readiness is the process-level readiness flag. It starts false, flips true
-// once the listeners are open, and flips false again as shutdown begins.
+// Readiness is what decides whether this pod should receive traffic.
+//
+// Two things must hold: the process is serving (listeners open, not draining),
+// and the declared dependencies have been reachable. In the default "startup"
+// mode that second condition is checked once, before the first request is sent
+// to the pod, and never again: a later outage of a shared backend must not pull
+// every pod out of rotation at once (see docs/dependencies.md). In "continuous"
+// mode /readyz re-checks the dependencies on every probe instead.
 type Readiness struct {
-	ready atomic.Bool
+	serving    atomic.Bool
+	depsReady  atomic.Bool
+	continuous bool
 }
 
-func NewReadiness() *Readiness { return &Readiness{} }
+// NewReadiness returns a Readiness that is not ready until the process is
+// serving and the dependencies have passed. Pass continuous=true for the
+// per-probe dependency checks.
+func NewReadiness(continuous bool) *Readiness { return &Readiness{continuous: continuous} }
 
-func (r *Readiness) Ready()        { r.ready.Store(true) }
-func (r *Readiness) NotReady()     { r.ready.Store(false) }
-func (r *Readiness) IsReady() bool { return r.ready.Load() }
+func (r *Readiness) Ready()    { r.serving.Store(true) }
+func (r *Readiness) NotReady() { r.serving.Store(false) }
+
+// DependenciesReady records that the dependencies have passed their first check.
+func (r *Readiness) DependenciesReady() { r.depsReady.Store(true) }
+
+// Continuous reports whether /readyz re-checks dependencies on every probe.
+func (r *Readiness) Continuous() bool { return r.continuous }
+
+// IsReady is the state /readyz reports, apart from the live dependency check
+// that continuous mode adds. app_ready exports it.
+func (r *Readiness) IsReady() bool {
+	return r.serving.Load() && (r.continuous || r.depsReady.Load())
+}
 
 // Checker reports dependency health. *deps.Registry satisfies it.
 type Checker interface {
@@ -54,7 +76,7 @@ func New(opts Options) *Handlers {
 	}
 	readiness := opts.Readiness
 	if readiness == nil {
-		readiness = NewReadiness()
+		readiness = NewReadiness(false)
 	}
 	checker := opts.Checker
 	if checker == nil {
@@ -74,15 +96,17 @@ func (h *Handlers) Healthz(w http.ResponseWriter, r *http.Request) {
 	writeString(w, "ok")
 }
 
-// Readyz is readiness: the process is listening and every declared dependency
-// answers. The body is deliberately generic; failures are logged and exported
-// as dependency_up metrics, and the status page shows per-dependency detail.
+// Readyz is readiness: should this pod receive traffic. It is 200 once the
+// process is serving and the dependencies have passed their startup check; in
+// continuous mode it also re-checks them on every probe. The body is
+// deliberately generic: dependency health is exported as dependency_up and shown
+// on the status page, which keeps working while the pod stays in rotation.
 func (h *Handlers) Readyz(w http.ResponseWriter, r *http.Request) {
 	if !h.readiness.IsReady() {
 		h.notReady(w)
 		return
 	}
-	if report := h.checker.Check(r.Context()); !report.Ready() {
+	if h.readiness.Continuous() && !h.checker.Check(r.Context()).Ready() {
 		h.notReady(w)
 		return
 	}
@@ -122,12 +146,15 @@ func (h *Handlers) StatusTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) statusData(ctx context.Context) pages.StatusData {
+	report := h.checker.Check(ctx)
 	data := pages.StatusData{
-		Live:    true,
-		Ready:   h.readiness.IsReady(),
-		Version: version.SemVer(),
+		Live:       true,
+		Ready:      h.readiness.IsReady() && (!h.readiness.Continuous() || report.Ready()),
+		Degraded:   h.readiness.IsReady() && !report.Ready(),
+		Continuous: h.readiness.Continuous(),
+		Version:    version.SemVer(),
 	}
-	for _, result := range h.checker.Check(ctx).Results {
+	for _, result := range report.Results {
 		data.Dependencies = append(data.Dependencies, pages.DependencyRow{
 			Name:    result.Name,
 			OK:      result.OK,

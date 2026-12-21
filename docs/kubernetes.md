@@ -18,7 +18,7 @@ helm install my-svc charts/demo-go-app \
 | Concern | What the chart does |
 | --- | --- |
 | Meta server | `META_HOST` is the **pod IP** (downward API), so kubelet can reach it. Pod IPs are private, so no `ALLOW_PUBLIC_META_HOST` is needed. The meta port is on the pod, not on the app Service, and `kubectl port-forward` cannot reach it (it connects to loopback). To look at a pod, use `kubectl debug` with a curl image and `curl http://$(hostname -i):8081/readyz`; the install notes print the exact commands. |
-| Probes | startup and liveness: `GET /healthz`. readiness: `GET /readyz` (process listening **and** every declared dependency healthy). Both are unauthenticated by design. |
+| Probes | startup and liveness: `GET /healthz`. readiness: `GET /readyz` (process listening **and** every declared dependency has passed once; `config.readinessMode: continuous` re-checks them on every probe). Both are unauthenticated by design. |
 | Dependencies | `config.dependencies` becomes `DEPENDENCIES`. Credentials come from Secrets via `secretEnv` (or `envFrom`); never put them in `values.yaml`. |
 | Secrets | `secretEnv` entries become `secretKeyRef`s. `metaAuth.existingSecret` adds `META_AUTH_TOKEN` to protect `/metrics`, `/version` and `/status`. |
 | Metrics | `metrics.serviceMonitor.enabled` creates a cluster-internal `<name>-meta` Service and a ServiceMonitor (needs Prometheus Operator CRDs). Give it `bearerTokenSecret` if `metaAuth` is set. |
@@ -41,7 +41,7 @@ On SIGTERM the service:
 
 ## Things to know
 
-- **Dependency outage = all pods unready.** That is intentional for required dependencies. See [dependencies.md](dependencies.md) for when not to declare one.
+- **Dependency outage keeps pods in rotation** (default `readinessMode: startup`): requests that need the dependency fail, everything else keeps working, and the outage shows in `dependency_up`, the `/status` page and the logs. A pod that cannot reach its dependencies at *startup* never becomes ready, so a bad rollout stalls. See [dependencies.md](dependencies.md).
 - **If your cluster uses publicly routable pod IPs**, the app refuses to start (a public meta bind needs `ALLOW_PUBLIC_META_HOST=true` and `META_AUTH_TOKEN`). Set both via `env`/`metaAuth` and restrict with NetworkPolicy.
 - **Behind an ingress controller**, set `config.trustedProxyCIDRs` to the controller's pod CIDR so client IPs are read correctly.
 - **Migrations:** `migrations.enabled: true` runs the image's `migrate` binary as a pre-install/pre-upgrade Job with its own credential (`MIGRATE_DATABASE_URL`); see [database.md](database.md). It applies migrations to an existing database and never creates one.
@@ -52,4 +52,4 @@ On SIGTERM the service:
 
 `make kind-test` builds the image, creates a [kind](https://kind.sigs.k8s.io) cluster, installs the chart standalone and checks the Service answers. `make kind-down` removes the cluster. If kind needs a fixed API port on your machine, pass `KIND_CONFIG=path/to/kind.yaml`.
 
-Verified this way: a rolling restart under continuous load drops no requests; a database outage makes pods unready (traffic drains, no restarts) and they recover on their own; a failing migration fails the release and leaves the old pods serving; production mode refuses a remote database without TLS; the chart passes the `restricted` Pod Security level.
+Verified this way: a rolling restart under continuous load drops no requests; a database outage leaves pods in rotation and visible as degraded (no restarts, `dependency_up` 0, and recovery is logged); a failing migration fails the release and leaves the old pods serving; production mode refuses a remote database without TLS; the chart passes the `restricted` Pod Security level.

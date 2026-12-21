@@ -106,3 +106,25 @@ func shutdownAll(timeout time.Duration, servers []*http.Server) error {
 	}
 	return shutdownErr
 }
+
+// awaitDependencies is the startup gate: it keeps checking until every declared
+// dependency has passed once, then lets /readyz go green. A pod that cannot reach
+// its database never enters rotation, so a bad rollout stalls while the old pods
+// keep serving. After that the dependencies no longer affect readiness (see
+// READINESS_MODE).
+func awaitDependencies(ctx context.Context, logger *slog.Logger, checker systems.Checker, readiness *systems.Readiness) {
+	const retryEvery = 2 * time.Second
+	for {
+		report := checker.Check(ctx)
+		if report.Ready() {
+			readiness.DependenciesReady()
+			logger.Info("dependencies ready")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retryEvery):
+		}
+	}
+}

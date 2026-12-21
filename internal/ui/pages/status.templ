@@ -9,6 +9,8 @@ type DependencyRow struct {
 type StatusData struct {
 	Live         bool
 	Ready        bool
+	Degraded     bool // in rotation, but a dependency is down
+	Continuous   bool // readiness re-checks dependencies on every probe
 	Version      string
 	Dependencies []DependencyRow
 }
@@ -18,10 +20,19 @@ templ StatusPage(data StatusData) {
 	<h1>Status</h1>
 	<p>
 		Version v{ data.Version } ·
-		if data.Ready {
+		if data.Ready && data.Degraded {
+			<span class="down">ready, degraded: a dependency is down</span>
+		} else if data.Ready {
 			<span class="up">ready</span>
 		} else {
 			<span class="down">not ready</span>
+		}
+	</p>
+	<p class="muted">
+		if data.Continuous {
+			Readiness re-checks dependencies on every probe: a dependency outage takes this pod out of rotation.
+		} else {
+			Readiness checks dependencies at startup only: a later outage shows here and in dependency_up, but the pod stays in rotation.
 		}
 	</p>
 	@DependencyTable(data.Dependencies)

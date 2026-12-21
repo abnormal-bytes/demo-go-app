@@ -37,34 +37,48 @@ func TestReadyz(t *testing.T) {
 	down := deps.Report{Results: []deps.Result{{Name: "postgres", OK: true}, {Name: "redis", OK: false}}}
 
 	tests := []struct {
-		name      string
-		ready     bool
-		checker   Checker
-		wantCode  int
-		wantReady string
+		name       string
+		continuous bool
+		serving    bool
+		gatePassed bool
+		checker    Checker
+		wantCode   int
 	}{
-		{"process not ready", false, fakeChecker{up}, http.StatusServiceUnavailable, "not ready"},
-		{"no dependencies", true, nil, http.StatusOK, "ready"},
-		{"all dependencies up", true, fakeChecker{up}, http.StatusOK, "ready"},
-		{"one dependency down", true, fakeChecker{down}, http.StatusServiceUnavailable, "not ready"},
+		// startup mode: the probe never consults the dependencies itself.
+		{"startup: not serving", false, false, true, fakeChecker{up}, http.StatusServiceUnavailable},
+		{"startup: gate not passed yet", false, true, false, fakeChecker{up}, http.StatusServiceUnavailable},
+		{"startup: gate passed", false, true, true, fakeChecker{up}, http.StatusOK},
+		{"startup: dependency down AFTER the gate stays ready", false, true, true, fakeChecker{down}, http.StatusOK},
+		{"startup: no dependencies", false, true, true, nil, http.StatusOK},
+		// continuous mode: every probe checks.
+		{"continuous: not serving", true, false, false, fakeChecker{up}, http.StatusServiceUnavailable},
+		{"continuous: all up", true, true, false, fakeChecker{up}, http.StatusOK},
+		{"continuous: one down", true, true, false, fakeChecker{down}, http.StatusServiceUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			readiness := NewReadiness()
-			if tt.ready {
+			readiness := NewReadiness(tt.continuous)
+			if tt.serving {
 				readiness.Ready()
+			}
+			if tt.gatePassed {
+				readiness.DependenciesReady()
 			}
 			h := New(Options{Logger: testLogger(), Readiness: readiness, Checker: tt.checker})
 			rr := serve(h.Readyz, "/readyz")
-			if rr.Code != tt.wantCode || rr.Body.String() != tt.wantReady {
-				t.Fatalf("got %d %q; want %d %q", rr.Code, rr.Body.String(), tt.wantCode, tt.wantReady)
+			want := "ready"
+			if tt.wantCode != http.StatusOK {
+				want = "not ready"
+			}
+			if rr.Code != tt.wantCode || rr.Body.String() != want {
+				t.Fatalf("got %d %q; want %d %q", rr.Code, rr.Body.String(), tt.wantCode, want)
 			}
 		})
 	}
 }
 
 func TestReadyzBodyNeverNamesDependencies(t *testing.T) {
-	readiness := NewReadiness()
+	readiness := NewReadiness(true)
 	readiness.Ready()
 	down := deps.Report{Results: []deps.Result{{Name: "postgres", OK: false}}}
 	rr := serve(New(Options{Readiness: readiness, Checker: fakeChecker{down}}).Readyz, "/readyz")
@@ -74,17 +88,21 @@ func TestReadyzBodyNeverNamesDependencies(t *testing.T) {
 }
 
 func TestReadinessFlag(t *testing.T) {
-	r := NewReadiness()
+	r := NewReadiness(false)
 	if r.IsReady() {
 		t.Fatal("new Readiness is ready; want not ready until listeners open")
 	}
 	r.Ready()
+	if r.IsReady() {
+		t.Fatal("IsReady() = true before the dependency gate passed")
+	}
+	r.DependenciesReady()
 	if !r.IsReady() {
-		t.Fatal("IsReady() = false after Ready()")
+		t.Fatal("IsReady() = false after serving and gate passed")
 	}
 	r.NotReady()
 	if r.IsReady() {
-		t.Fatal("IsReady() = true after NotReady()")
+		t.Fatal("IsReady() = true after NotReady() (draining must always win)")
 	}
 }
 
@@ -113,7 +131,7 @@ func TestVersionModes(t *testing.T) {
 
 func TestStatusPageShowsDependencies(t *testing.T) {
 	report := deps.Report{Results: []deps.Result{{Name: "postgres", OK: true}, {Name: "redis", OK: false}}}
-	h := New(Options{Readiness: NewReadiness(), Checker: fakeChecker{report}})
+	h := New(Options{Readiness: NewReadiness(false), Checker: fakeChecker{report}})
 
 	page := serve(h.Status, "/status").Body.String()
 	for _, want := range []string{"postgres", "redis", `hx-get="/status/dependencies"`, "/static/js/htmx.min.js"} {
@@ -132,5 +150,20 @@ func TestStatusPageWithoutDependencies(t *testing.T) {
 	page := serve(New(Options{}).Status, "/status").Body.String()
 	if !strings.Contains(page, "No dependencies declared") {
 		t.Errorf("status page = %q; want the no-dependencies hint", page)
+	}
+}
+
+func TestStatusPageShowsDegradedWhileStillReady(t *testing.T) {
+	readiness := NewReadiness(false)
+	readiness.Ready()
+	readiness.DependenciesReady()
+	down := deps.Report{Results: []deps.Result{{Name: "postgres", OK: false}}}
+
+	rr := serve(New(Options{Readiness: readiness, Checker: fakeChecker{down}}).Status, "/status")
+	body := rr.Body.String()
+	for _, want := range []string{"degraded", "postgres", "down", "startup only"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("status page missing %q:\n%s", want, body)
+		}
 	}
 }

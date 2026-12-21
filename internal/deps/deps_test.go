@@ -212,3 +212,32 @@ dependency_up{dependency="redis"} 0
 		t.Fatal(err)
 	}
 }
+
+func TestCheckLogsStateChangesNotEveryProbe(t *testing.T) {
+	var down atomic.Bool
+	dep := NewFunc("postgres", func(context.Context) error {
+		if down.Load() {
+			return errors.New("connection refused")
+		}
+		return nil
+	}, nil)
+
+	var logs strings.Builder
+	r := NewRegistry(slog.New(slog.NewTextHandler(&logs, nil)), dep)
+	r.cacheTTL = 0 // every Check runs the dependency
+
+	down.Store(true)
+	for range 5 {
+		r.Check(context.Background())
+	}
+	if got := strings.Count(logs.String(), "dependency down"); got != 1 {
+		t.Fatalf("logged %d times for one continuous outage; want 1:\n%s", got, logs.String())
+	}
+
+	down.Store(false)
+	r.Check(context.Background())
+	r.Check(context.Background())
+	if got := strings.Count(logs.String(), "dependency recovered"); got != 1 {
+		t.Fatalf("logged recovery %d times; want 1:\n%s", got, logs.String())
+	}
+}

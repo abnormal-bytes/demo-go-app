@@ -9,18 +9,26 @@ DEPENDENCIES=postgres,redis     # comma-separated, lowercase; unset or "none" me
 What declaring a dependency does:
 
 - **Startup:** each name is built by its factory. An unknown name, or a bad setting for that dependency, stops startup with a clear error. Factories do not wait for the remote system to be reachable.
-- **`/readyz`:** returns 200 only when the process is listening **and** every declared dependency passes a check (run concurrently, 2s timeout each, results cached for 1s so probe storms don't hammer your backends). Any failure returns 503 with a generic body. `/healthz` is unaffected, so a dependency outage never gets pods restarted.
+- **`/readyz`:** a pod becomes ready once the process is listening **and** every declared dependency has passed a check (run concurrently, 2s timeout each, retried every 2s). After that, a dependency outage does **not** change `/readyz`; see "Readiness and outages" below. `/healthz` never looks at dependencies, so an outage never gets pods restarted.
 - **`/metrics`:** `dependency_up{dependency="redis"}` (1 or 0) and `dependency_check_duration_seconds`.
-- **`/status`** (when `META_UI=true`): a table of dependencies, refreshed by htmx.
+- **`/status`** (when `META_UI=true`): a table of dependencies, refreshed by htmx. It shows "ready, degraded" when the pod is in rotation but a dependency is down.
 - **Shutdown:** dependencies close in reverse order after the servers drain.
 
 There is exactly one place to turn a dependency on: **`cmd/web/dependencies.go`**.
 
-## What "required" means
+## Readiness and outages
 
-Every declared dependency is **required**: if it is down, the pod goes unready. That is correct for something the service cannot work without. It is a footgun for something it merely uses, such as a cache you can bypass: when redis blips, every pod goes unready at once and the whole service is down, including the endpoints that never touch redis.
+Whether a failing dependency should make `/readyz` fail is a known trade-off, and the common advice for shared backends (a database, Redis, a broker) is **not to**, once the pod is up. If the database goes down and every pod fails readiness at once, the Service has no endpoints, so the whole service is unavailable, including the routes that never touch the database. Removing pods from rotation cannot fix a database that is down for all of them.
 
-So only declare what the service truly cannot serve without. For best-effort dependencies, do not declare them; create the client in `main.go`, handle its errors in the code that uses it, and export your own metric. (An optional tier that is checked and exported but does not gate readiness can be added to `deps.Registry` if many services want it.)
+So the default is `READINESS_MODE=startup`:
+
+- **At startup,** a pod is not ready until its dependencies have passed once. A wrong URL, a missing network path or a missing grant stalls the rollout and the old pods keep serving.
+- **Afterwards,** the pod stays in rotation. The outage is visible where you would look for it: `dependency_up{dependency="postgres"} == 0` (alert on it), the `/status` page ("ready, degraded"), and one `dependency down` / `dependency recovered` log line per change. Requests that need the dependency should return their own 503; the rest of the service keeps working.
+- **Draining** at shutdown always flips `/readyz` to 503, in either mode.
+
+`READINESS_MODE=continuous` (chart: `config.readinessMode`) re-checks every dependency on every probe, as the first version of this template did. Choose it only when the dependency is local to the pod, so that removing the pod from rotation helps: for example a Cloud SQL Auth Proxy sidecar that can crash on one pod while the others are fine. A ping cannot tell that apart from the database itself being down, so decide per service.
+
+Every declared dependency is **required** at startup. Only declare what the service truly cannot start without; for best-effort systems such as a cache you can bypass, create the client in `main.go`, handle its errors where it is used, and export your own metric.
 
 ## Adding a dependency
 

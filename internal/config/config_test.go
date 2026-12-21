@@ -301,3 +301,33 @@ func envLookup(values map[string]string) func(string) (string, bool) {
 		return value, ok
 	}
 }
+
+func TestLoadReadinessMode(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    ReadinessMode
+		wantErr bool
+	}{
+		{"", ReadinessStartup, false},
+		{"startup", ReadinessStartup, false},
+		{"Continuous", ReadinessContinuous, false},
+		{"always", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			cfg, err := Load(envLookup(map[string]string{"READINESS_MODE": tt.value}))
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "READINESS_MODE") {
+					t.Fatalf("Load() error = %v; want a READINESS_MODE error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.ReadinessMode != tt.want {
+				t.Fatalf("ReadinessMode = %q; want %q", cfg.ReadinessMode, tt.want)
+			}
+		})
+	}
+}

@@ -93,6 +93,7 @@ type Registry struct {
 
 	mu        sync.Mutex
 	cached    Report
+	lastOK    map[string]bool
 	cachedAt  time.Time
 	hasCached bool
 }
@@ -108,6 +109,7 @@ func NewRegistry(logger *slog.Logger, items ...Dependency) *Registry {
 		items:        items,
 		checkTimeout: defaultCheckTimeout,
 		cacheTTL:     defaultCacheTTL,
+		lastOK:       map[string]bool{},
 	}
 }
 
@@ -177,10 +179,17 @@ func (r *Registry) Check(ctx context.Context) Report {
 	}
 	wg.Wait()
 
+	// Log changes, not every probe: the status page, the startup gate and
+	// Prometheus all call Check, and an outage would otherwise flood the logs.
 	for _, result := range results {
-		if !result.OK {
-			r.logger.Warn("dependency check failed", "dependency", result.Name, "error", result.Err)
+		wasUp, seen := r.lastOK[result.Name]
+		switch {
+		case !result.OK && (!seen || wasUp):
+			r.logger.Warn("dependency down", "dependency", result.Name, "error", result.Err)
+		case result.OK && seen && !wasUp:
+			r.logger.Info("dependency recovered", "dependency", result.Name)
 		}
+		r.lastOK[result.Name] = result.OK
 	}
 
 	r.cached = Report{Results: results}

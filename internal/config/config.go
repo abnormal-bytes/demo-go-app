@@ -21,6 +21,15 @@ import (
 	"github.com/abnormal-bytes/demo-go-app/internal/envx"
 )
 
+// ReadinessMode controls whether dependency health keeps affecting /readyz after
+// startup. See docs/dependencies.md for when each is appropriate.
+type ReadinessMode string
+
+const (
+	ReadinessStartup    ReadinessMode = "startup"
+	ReadinessContinuous ReadinessMode = "continuous"
+)
+
 type Environment string
 
 const (
@@ -92,6 +101,9 @@ type Config struct {
 	// redis, ...). Readiness waits for every one of them. Empty means the
 	// service has none and is ready as soon as it is listening.
 	Dependencies []string
+	// ReadinessMode decides how dependencies affect /readyz: "startup" (the
+	// default) waits for them once, "continuous" re-checks on every probe.
+	ReadinessMode ReadinessMode
 	// SessionSecret is only needed by services that use internal/auth sessions.
 	SessionSecret string `json:"-"`
 
@@ -181,6 +193,16 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	if value, ok := env.String("DEPENDENCIES"); ok {
 		if cfg.Dependencies, err = parseDependencies(value); err != nil {
 			return nil, err
+		}
+	}
+
+	cfg.ReadinessMode = ReadinessStartup
+	if value, ok := env.String("READINESS_MODE"); ok && value != "" {
+		switch mode := ReadinessMode(strings.ToLower(value)); mode {
+		case ReadinessStartup, ReadinessContinuous:
+			cfg.ReadinessMode = mode
+		default:
+			return nil, fmt.Errorf("READINESS_MODE must be %q or %q, got %q", ReadinessStartup, ReadinessContinuous, value)
 		}
 	}
 

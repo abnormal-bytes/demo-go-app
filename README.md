@@ -14,7 +14,7 @@ Prerequisites: Go 1.27, [`templ`](https://templ.guide) (`go install github.com/a
 ## What you get
 
 - **Two servers.** The app server (`PORT`, 8080) is your service. The management server (`META_HOST:META_PORT`, 127.0.0.1:8081) serves `/healthz`, `/readyz`, `/metrics`, `/version` and an optional `/status` page, and is never exposed publicly.
-- **Opt-in dependencies.** `DEPENDENCIES=postgres,redis` makes `/readyz` wait for each one and exports `dependency_up`. Adding a new kind is three steps in one obvious place: [docs/dependencies.md](docs/dependencies.md).
+- **Opt-in dependencies.** `DEPENDENCIES=postgres,redis` holds a pod out of rotation until each one is reachable, then exports `dependency_up` and shows outages on the status page without pulling pods out of rotation. Adding a new kind is three steps in one obvious place: [docs/dependencies.md](docs/dependencies.md).
 - **templ + htmx UI, switchable.** Server-rendered pages with htmx fragments, embedded in the binary. `UI_ENABLED=false` makes it an API-only service.
 - **Safe HTTP defaults.** Security headers and a strict CSP, body and time limits, panic recovery, request IDs, strict JSON handling with a standard error envelope, trusted-proxy client IP.
 - **Observability.** JSON `slog` logs with request and trace IDs, Prometheus metrics by route pattern (requests, latency, sizes, panics, readiness, build info, dependency health), and OpenTelemetry tracing you switch on with `OTEL_TRACES_EXPORTER`: [docs/observability.md](docs/observability.md).

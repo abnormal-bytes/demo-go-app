@@ -32,9 +32,14 @@ config:
   tracing:
     exporter: none
     sampleRatio: 1.0 # fraction of new traces recorded (0-1); lower it for busy services
-  # External systems the service needs. Readiness waits for every one of them.
-  # Each name must be registered in cmd/web/dependencies.go.
+  # External systems the service needs. A pod is not ready until each has passed
+  # once. Each name must be registered in cmd/web/dependencies.go.
   dependencies: []
+  # startup: dependencies gate startup only; a later outage shows on /status and
+  #   in dependency_up but keeps pods in rotation (recommended for shared backends).
+  # continuous: every readiness probe re-checks them (for pod-local dependencies,
+  #   such as an Auth Proxy sidecar). See docs/dependencies.md.
+  readinessMode: startup
   # Order matters: drain must finish, then shutdown timeout, inside terminationGracePeriodSeconds.
   shutdownDrainDelay: 5s
   shutdownTimeout: 10s

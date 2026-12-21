@@ -28,6 +28,7 @@
           }
         },
         "metaVersionMode": {"enum": ["redacted", "full", "off"]},
+        "readinessMode": {"enum": ["startup", "continuous"]},
         "dependencies": {
           "type": "array",
           "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"},

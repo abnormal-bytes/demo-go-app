@@ -78,6 +78,8 @@ spec:
               value: {{ .Values.config.tracing.sampleRatio | quote }}
             - name: DEPENDENCIES
               value: {{ join "," .Values.config.dependencies | quote }}
+            - name: READINESS_MODE
+              value: {{ .Values.config.readinessMode | quote }}
             - name: SHUTDOWN_DRAIN_DELAY
               value: {{ .Values.config.shutdownDrainDelay | quote }}
             - name: SHUTDOWN_TIMEOUT

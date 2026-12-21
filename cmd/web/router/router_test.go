@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/abnormal-bytes/demo-go-app/cmd/web/handlers/systems"
 	"github.com/abnormal-bytes/demo-go-app/internal/config"
@@ -29,7 +31,7 @@ func testDeps(mutate ...func(*Deps)) Deps {
 			},
 		},
 		Logger:       logger,
-		Readiness:    systems.NewReadiness(),
+		Readiness:    systems.NewReadiness(false),
 		Dependencies: deps.NewRegistry(logger),
 	}
 	for _, fn := range mutate {
@@ -69,19 +71,59 @@ func TestManagementRoutesOnlyOnMetaMux(t *testing.T) {
 	}
 }
 
-func TestReadyzFlipsWithReadinessAndDependencies(t *testing.T) {
-	failing := deps.NewFunc("redis", func(context.Context) error { return io.ErrUnexpectedEOF }, nil)
-	d := testDeps(func(d *Deps) { d.Dependencies = deps.NewRegistry(d.Logger, failing) })
+func TestReadyzStartupGateThenOutageKeepsPodInRotation(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	flaky := deps.NewFunc("redis", func(context.Context) error {
+		if down.Load() {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}, nil)
+	d := testDeps(func(d *Deps) { d.Dependencies = deps.NewRegistry(d.Logger, flaky) })
 	d.Readiness.Ready()
+	mux := MetaMux(d)
 
-	if got := get(MetaMux(d), "/readyz").Code; got != http.StatusServiceUnavailable {
-		t.Fatalf("readyz with a failing dependency = %d; want 503", got)
+	if got := get(mux, "/readyz").Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("readyz before the dependency gate passed = %d; want 503", got)
 	}
 
-	healthy := testDeps()
-	healthy.Readiness.Ready()
-	if got := get(MetaMux(healthy), "/readyz").Code; got != http.StatusOK {
-		t.Fatalf("readyz with no dependencies = %d; want 200", got)
+	// The startup gate (cmd/web awaitDependencies) records the first success.
+	down.Store(false)
+	d.Readiness.DependenciesReady()
+	if got := get(mux, "/readyz").Code; got != http.StatusOK {
+		t.Fatalf("readyz after the gate = %d; want 200", got)
+	}
+
+	// An outage of a shared backend must not take every pod out of rotation.
+	down.Store(true)
+	if got := get(mux, "/readyz").Code; got != http.StatusOK {
+		t.Fatalf("readyz during a later dependency outage = %d; want 200", got)
+	}
+}
+
+func TestReadyzContinuousModeFollowsDependencies(t *testing.T) {
+	var down atomic.Bool
+	flaky := deps.NewFunc("redis", func(context.Context) error {
+		if down.Load() {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}, nil)
+	d := testDeps(func(d *Deps) {
+		d.Readiness = systems.NewReadiness(true)
+		d.Dependencies = deps.NewRegistry(d.Logger, flaky)
+	})
+	d.Readiness.Ready()
+	mux := MetaMux(d)
+
+	if got := get(mux, "/readyz").Code; got != http.StatusOK {
+		t.Fatalf("continuous readyz with a healthy dependency = %d; want 200", got)
+	}
+	down.Store(true)
+	time.Sleep(1100 * time.Millisecond) // registry caches results for 1s
+	if got := get(mux, "/readyz").Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("continuous readyz with a failing dependency = %d; want 503", got)
 	}
 }
 
@@ -91,6 +133,7 @@ func TestManagementAuth(t *testing.T) {
 		d.Config.Meta.UIEnabled = true
 	})
 	d.Readiness.Ready()
+	d.Readiness.DependenciesReady()
 	metaMux := MetaMux(d)
 
 	tests := []struct {

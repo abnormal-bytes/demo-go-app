@@ -86,8 +86,11 @@ func realMain() error {
 	//		...pass models to the handler constructor that needs them
 	//	}
 
-	readiness := systems.NewReadiness()
+	readiness := systems.NewReadiness(cfg.ReadinessMode == config.ReadinessContinuous)
 	observability.RegisterReadiness(prometheus.DefaultRegisterer, readiness.IsReady)
+	if !readiness.Continuous() {
+		go awaitDependencies(ctx, logger, registry, readiness)
+	}
 	d := router.Deps{
 		Config:       cfg,
 		Logger:       logger,

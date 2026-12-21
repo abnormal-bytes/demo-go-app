@@ -32,7 +32,7 @@ For `DEPENDENCIES=postgres` the service needs all of the following to exist befo
 6. **Credentials delivered as env vars:** `DATABASE_URL`, and `MIGRATE_DATABASE_URL` for the Job. With IAM authentication these URLs contain no password.
 7. **Pool budget:** pods x `DB_MAX_CONNS` plus the Job must fit under the instance's `max_connections`.
 
-The service then runs the migrations (Job), checks the connection on `/readyz`, and exports `dependency_up{dependency="postgres"}`.
+The service then runs the migrations (Job), waits for the connection before a pod becomes ready, and exports `dependency_up{dependency="postgres"}`.
 
 ## Credential policy: no long-lived secrets
 

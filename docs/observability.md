@@ -32,7 +32,7 @@ Prometheus text format at `http://<meta host>:8081/metrics` (bearer token if `ME
 | `http_response_size_bytes` | histogram | method, route | Response body sizes. |
 | `http_requests_in_flight` | gauge | | Concurrent requests right now. |
 | `http_panics_total` | counter | method, route | Recovered handler panics. Should be 0. |
-| `dependency_up` | gauge | dependency | 1 if the last readiness check passed, else 0. |
+| `dependency_up` | gauge | dependency | 1 if the last check passed, else 0. Readiness does not follow it after startup, so alert on it. |
 | `dependency_check_duration_seconds` | gauge | dependency | Duration of the last check. |
 | `app_ready` | gauge | | 1 while listening and not shutting down. |
 | `app_build_info` | gauge | version, commit, go_version | Always 1; the labels say what is running. |
