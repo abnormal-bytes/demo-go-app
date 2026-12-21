@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    groups:
+      # One PR for routine bumps; security updates still arrive on their own.
+      minor-and-patch:
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -17,3 +21,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+
+  # >>> postgres
+  - package-ecosystem: "terraform"
+    directories:
+      - "/terraform/stacks/*"
+      - "/terraform/modules/*"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  # <<< postgres

@@ -50,3 +50,9 @@ variable "manage_grants" {
   type        = bool
   default     = true
 }
+
+variable "scope_iam_to_instance" {
+  description = "Restrict the project-level cloudsql.client and cloudsql.instanceUser grants to sql_instance_name with an IAM condition. Turn off only if the condition is not accepted in your organisation."
+  type        = bool
+  default     = true
+}

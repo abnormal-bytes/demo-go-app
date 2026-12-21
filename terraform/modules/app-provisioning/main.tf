@@ -62,7 +62,17 @@ resource "google_service_account_iam_member" "migrator_workload_identity" {
 }
 
 # cloudsql.client lets the Auth Proxy connect; cloudsql.instanceUser lets the
-# account log in with IAM database authentication.
+# account log in with IAM database authentication. Both are granted on the
+# project, so by default an IAM condition narrows them to this one instance:
+# otherwise the service could connect to every Cloud SQL instance in the project.
+locals {
+  instance_condition = var.scope_iam_to_instance ? {
+    title       = "only-${var.sql_instance_name}"
+    description = "Limits the grant to the ${var.sql_instance_name} Cloud SQL instance."
+    expression  = "resource.type == \"sqladmin.googleapis.com/Instance\" && resource.name == \"projects/${local.instance_project}/instances/${var.sql_instance_name}\""
+  } : null
+}
+
 resource "google_project_iam_member" "cloudsql_client" {
   for_each = {
     app      = google_service_account.app.email
@@ -71,6 +81,15 @@ resource "google_project_iam_member" "cloudsql_client" {
   project = local.instance_project
   role    = "roles/cloudsql.client"
   member  = "serviceAccount:${each.value}"
+
+  dynamic "condition" {
+    for_each = local.instance_condition == null ? [] : [local.instance_condition]
+    content {
+      title       = condition.value.title
+      description = condition.value.description
+      expression  = condition.value.expression
+    }
+  }
 }
 
 resource "google_project_iam_member" "cloudsql_instance_user" {
@@ -81,6 +100,15 @@ resource "google_project_iam_member" "cloudsql_instance_user" {
   project = local.instance_project
   role    = "roles/cloudsql.instanceUser"
   member  = "serviceAccount:${each.value}"
+
+  dynamic "condition" {
+    for_each = local.instance_condition == null ? [] : [local.instance_condition]
+    content {
+      title       = condition.value.title
+      description = condition.value.description
+      expression  = condition.value.expression
+    }
+  }
 }
 
 # ------------------------------------------------------------------ database
@@ -89,6 +117,11 @@ resource "google_sql_database" "this" {
   project  = local.instance_project
   instance = data.google_sql_database_instance.this.name
   name     = local.database_name
+
+  # Removing this resource from Terraform (or running destroy) must never drop
+  # the service's data. ABANDON forgets the database and leaves it in place;
+  # deleting it is then a deliberate, manual act.
+  deletion_policy = "ABANDON"
 }
 
 resource "google_sql_user" "app" {
