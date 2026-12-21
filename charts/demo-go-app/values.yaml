@@ -3,6 +3,9 @@ replicaCount: 2
 image:
   repository: demo-go-app
   tag: "" # defaults to the chart appVersion
+  # Pin by content instead of tag (sha256:...). Wins over tag when set, so a
+  # re-pushed tag can never change what runs.
+  digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -43,6 +46,31 @@ config:
   # Order matters: drain must finish, then shutdown timeout, inside terminationGracePeriodSeconds.
   shutdownDrainDelay: 5s
   shutdownTimeout: 10s
+  # Verify bearer tokens (JWTs) from an OIDC identity provider such as Okta or
+  # Auth0 (internal/auth). Off while issuer is empty. The service does not log
+  # users in or keep sessions: do that at the edge (an auth proxy plus the mesh);
+  # see docs/security.md. Both values are required together.
+  oidc:
+    issuer: ""      # https://<tenant>.okta.com/oauth2/<server> or https://<tenant>.auth0.com/
+    audience: ""    # the API identifier tokens are issued for (or the proxy's client ID)
+  # Origins allowed to make cross-site POST/PUT/PATCH/DELETE requests, for
+  # example a separate front-end: ["https://app.example.com"]. Every other
+  # cross-site write is refused (CSRF protection).
+  csrfTrustedOrigins: []
+  # Per-client-IP limit on the API routes, counted per pod (so the effective limit
+  # is requests x replicas). 0 turns it off. Put the real limit at the ingress.
+  rateLimit:
+    requests: 0
+    window: 1m
+  # Limits on the app server. requestTimeout must stay below writeTimeout; set it
+  # to 0s for services with streaming or long-running endpoints.
+  requestTimeout: 5s
+  writeTimeout: 10s
+  maxRequestBodyBytes: 1048576
+  # Go's soft memory limit. Empty derives 90% of resources.limits.memory (when
+  # that is in Mi or Gi), so the garbage collector works harder before the
+  # kernel's OOM killer acts. Set a GOMEMLIMIT value such as "200MiB" to override.
+  goMemLimit: ""
 
 # Extra plain environment variables, for example DB_MAX_CONNS: "20".
 env: {}
@@ -50,7 +78,6 @@ env: {}
 # Environment variables sourced from existing Secrets. Typical entries:
 #   - {name: DATABASE_URL, secretName: my-app-db,   key: url}
 #   - {name: REDIS_URL,    secretName: my-app-redis, key: url}
-#   - {name: SESSION_SECRET, secretName: my-app,     key: session-secret}
 secretEnv: []
 
 # Raw Kubernetes env entries and envFrom sources, for anything else.
@@ -117,6 +144,16 @@ ingress:
   tls: []
 
 metrics:
+  # Alert rules for the service's own metrics (5xx ratio, latency, panics,
+  # dependency outages, readiness). Requires the Prometheus Operator CRDs, and
+  # the ServiceMonitor below: the rules select on its job label (<fullname>-meta).
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # Added to every alert, for routing, e.g. {team: payments}.
+    alertLabels: {}
+    errorRatio: 0.05 # 5xx share of requests that pages
+    latencySeconds: 1 # p99 above this for 10m warns
   # Requires the Prometheus Operator CRDs. Turns on metaService automatically.
   serviceMonitor:
     enabled: false
@@ -174,6 +211,23 @@ networkPolicy:
   # Who may reach the management port (metrics scraping). Empty means nobody
   # but the kubelet, which CNIs always allow for probes.
   metaIngressFrom: []
+  # Outbound traffic. By default pods may connect anywhere; turning this on makes
+  # egress deny-by-default, so a compromised pod cannot reach arbitrary hosts.
+  # It needs the cluster's network plugin to enforce NetworkPolicy, and it needs
+  # YOU to list what the service talks to: DNS is added for you, everything else
+  # goes in `rules`. Switch it on in a test environment first and watch for
+  # connection failures, because a missing rule shows up as a timeout.
+  egress:
+    enabled: false
+    allowDNS: true
+    # Where cluster DNS runs. The defaults match kube-dns / CoreDNS; clusters with
+    # NodeLocal DNSCache also need a rule for 169.254.20.10 (see ci/egress-values.yaml).
+    dnsNamespace: kube-system
+    dnsPodLabels: {k8s-app: kube-dns}
+    # NetworkPolicy egress rules, appended as written. Examples are in
+    # ci/egress-values.yaml: Cloud SQL, the GKE metadata server (Workload
+    # Identity), a trace collector, an in-cluster Redis, a partner API.
+    rules: []
   # Example:
   # metaIngressFrom:
   #   - namespaceSelector:
@@ -192,7 +246,7 @@ podLabels: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
-# Defaults to spreading replicas across nodes when empty.
+# Defaults to spreading replicas across nodes and zones when empty.
 topologySpreadConstraints: []
 
 podSecurityContext:

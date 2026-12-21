@@ -84,6 +84,32 @@ spec:
               value: {{ .Values.config.shutdownDrainDelay | quote }}
             - name: SHUTDOWN_TIMEOUT
               value: {{ .Values.config.shutdownTimeout | quote }}
+            {{- if .Values.config.oidc.issuer }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.config.oidc.issuer | quote }}
+            - name: OIDC_AUDIENCE
+              value: {{ required "config.oidc.audience is required when config.oidc.issuer is set" .Values.config.oidc.audience | quote }}
+            {{- else if .Values.config.oidc.audience }}
+            {{- fail "config.oidc.audience is set but config.oidc.issuer is not" }}
+            {{- end }}
+            {{- with .Values.config.csrfTrustedOrigins }}
+            - name: CSRF_TRUSTED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: RATE_LIMIT_REQUESTS
+              value: {{ .Values.config.rateLimit.requests | int | quote }}
+            - name: RATE_LIMIT_WINDOW
+              value: {{ .Values.config.rateLimit.window | quote }}
+            - name: REQUEST_TIMEOUT
+              value: {{ .Values.config.requestTimeout | quote }}
+            - name: WRITE_TIMEOUT
+              value: {{ .Values.config.writeTimeout | quote }}
+            - name: MAX_REQUEST_BODY_BYTES
+              value: {{ .Values.config.maxRequestBodyBytes | int64 | quote }}
+            {{- with include "app.goMemLimit" . }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.config.trustedProxyCIDRs }}
             - name: TRUSTED_PROXY_CIDRS
               value: {{ . | quote }}
@@ -160,6 +186,12 @@ spec:
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "app.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
