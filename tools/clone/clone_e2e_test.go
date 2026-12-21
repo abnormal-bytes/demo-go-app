@@ -244,3 +244,18 @@ func TestCloneRefusesANonEmptyDirectory(t *testing.T) {
 		t.Fatalf("Clone() error = %v; want 'not empty'", err)
 	}
 }
+
+// Skipping verification must not skip go mod tidy: without it a scaffolded
+// dependency is missing from go.mod and the service does not build.
+func TestCloneTidiesEvenWhenVerificationIsSkipped(t *testing.T) {
+	requireE2E(t)
+	opts := baseOptions(t, "acme/cachey", []string{"redis"})
+	opts.Verify = false
+	if err := Clone(context.Background(), opts, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Clone() error = %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(opts.Dir, "go.mod")) // #nosec G304 -- inside the test's temp dir
+	if err != nil || !strings.Contains(string(raw), "github.com/redis/go-redis/v9") {
+		t.Fatalf("go.mod lacks go-redis after a clone with -verify=false (err %v)", err)
+	}
+}

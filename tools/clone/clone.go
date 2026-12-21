@@ -88,8 +88,13 @@ func Clone(ctx context.Context, opts Options, out io.Writer) error {
 		return err
 	}
 
+	fmt.Fprintln(out, "Running go mod tidy...")
+	if err := tidy(ctx, dest); err != nil {
+		return fmt.Errorf("%w (generated files are in %s)", err, dest)
+	}
+
 	if opts.Verify {
-		fmt.Fprintln(out, "Verifying the new service builds and its tests pass (go mod tidy, vet, test)...")
+		fmt.Fprintln(out, "Verifying the new service builds and its tests pass (build, vet, test)...")
 		if err := verify(ctx, dest, out); err != nil {
 			return fmt.Errorf("the generated service failed verification (left in %s): %w", dest, err)
 		}

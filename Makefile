@@ -265,8 +265,9 @@ terraform-check:
 	terraform -chdir=terraform validate
 # <<< postgres
 
-# Local cluster test: the same image and chart that production uses, standalone
-# (no dependencies). KIND_CONFIG is optional, e.g. a kind config that pins the
+# Local cluster test: the same image and chart that production uses, installed
+# standalone: config.dependencies is emptied because no database or broker runs
+# in the cluster. KIND_CONFIG is optional, e.g. a kind config that pins the
 # API server port on Docker Desktop with WSL mirrored networking.
 KIND_CLUSTER ?= $(APP_NAME)
 KIND_CONFIG ?=
@@ -277,7 +278,7 @@ kind-test: docker-build
 	docker tag $(IMAGE_NAME) $(APP_NAME):kind
 	kind load docker-image $(APP_NAME):kind --name $(KIND_CLUSTER)
 	helm --kube-context $(KIND_CTX) upgrade --install $(APP_NAME) $(CHART_DIR) -n $(APP_NAME) --create-namespace \
-		--set image.repository=$(APP_NAME) --set image.tag=kind --set image.pullPolicy=Never --wait --timeout 120s
+		--set image.repository=$(APP_NAME) --set image.tag=kind --set image.pullPolicy=Never --set-json 'config.dependencies=[]' --wait --timeout 120s
 	kubectl --context $(KIND_CTX) -n $(APP_NAME) run smoke --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 \
 		--command -- curl -fsS -o /dev/null -w "GET / via Service: %{http_code}\n" http://$(APP_NAME)/
 

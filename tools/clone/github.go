@@ -68,10 +68,21 @@ func initRepo(ctx context.Context, dir string, spec Spec) error {
 	return nil
 }
 
+// tidy brings go.mod and go.sum in line with the generated code: it adds the
+// client libraries of scaffolded dependencies and drops the ones of removed
+// features. It is part of generating a correct service, not an optional check.
+func tidy(ctx context.Context, dir string) error {
+	cmd := exec.CommandContext(ctx, "go", "mod", "tidy") // #nosec G204 -- fixed arguments
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("go mod tidy: %w\n%s", err, out)
+	}
+	return nil
+}
+
 // verify proves the generated service is healthy before anyone sees it.
 func verify(ctx context.Context, dir string, out io.Writer) error {
 	for _, args := range [][]string{
-		{"mod", "tidy"},
 		{"build", "./..."},
 		{"vet", "./..."},
 		{"test", "-count=1", "./..."},
