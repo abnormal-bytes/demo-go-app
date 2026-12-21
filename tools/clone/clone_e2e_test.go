@@ -54,7 +54,7 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 		{
 			name: "acme/ledger",
 			deps: []string{"postgres"},
-			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/modules/data/main.tf", "terraform/stacks/stg/main.tf", "tools/docker/compose.yaml",
+			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/modules/app-provisioning/main.tf", "terraform/stacks/stg/main.tf", "tools/docker/compose.yaml",
 				"charts/ledger/templates/migration-job.yaml", "docs/provisioning.md"},
 			not: []string{"tools/clone", "internal/deps/redis"},
 			text: map[string]string{

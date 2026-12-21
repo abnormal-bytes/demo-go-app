@@ -16,12 +16,12 @@ The service layer lives with the service because it changes with it: a new servi
 
 ```
 terraform/
-  modules/data/      reusable: database, IAM identities, grants (variables, outputs and all)
-  stacks/dev/        one environment = one instance of a module: a single main.tf
+  modules/app-provisioning/   reusable: this service's own cloud resources (variables, outputs and all)
+  stacks/dev/                 one environment = one instance of the module: a single main.tf
   stacks/stg/
 ```
 
-A module is a class; a stack is an instance of it with its values written into the `module` block. Stacks have no `variables.tf`, `outputs.tf` or `*.tfvars` (the last is gitignored), so reading `stacks/stg/main.tf` tells you everything about staging. Add `modules/vpc`, `modules/compute` and so on when this service owns that infrastructure; today the platform owns it. Each stack has its own remote state (the `gcs` backend block; set the bucket) and its own lock file. Run `terraform apply` from CI authenticated by Workload Identity Federation, not a key file.
+A module is a class; a stack is an instance of it with its values written into the `module` block. Stacks have no `variables.tf`, `outputs.tf` or `*.tfvars` (the last is gitignored), so reading `stacks/stg/main.tf` tells you everything about staging. `app-provisioning` is everything at the application level: today the database, its IAM identities and grants; buckets, Pub/Sub topics and the like belong in the same module. Network, compute and the database instance are platform-controlled and are not in this repo. Each stack has its own remote state (the `gcs` backend block; set the bucket) and its own lock file. Run `terraform apply` from CI authenticated by Workload Identity Federation, not a key file.
 
 To share a module across services, move it to a versioned module in your platform repo and point `source` at it with a `?ref=` tag. If you prefer a repo per service for infrastructure, delete `terraform/`: nothing in the Go code depends on where it lives.
 

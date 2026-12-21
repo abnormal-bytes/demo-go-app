@@ -103,7 +103,7 @@ func TestPrunedFor(t *testing.T) {
 	for path, want := range map[string]bool{
 		"cmd/migrate/main.go":                             true,
 		"internal/db/migrations/001_create_counters.sql":  true,
-		"terraform/modules/data/main.tf":                  true,
+		"terraform/modules/app-provisioning/main.tf":      true,
 		"terraform/stacks/dev/main.tf":                    true,
 		"tools/clone/main.go":                             true,
 		"tools/docker/compose.yaml":                       true,

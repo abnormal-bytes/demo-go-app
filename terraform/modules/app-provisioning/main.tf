@@ -1,5 +1,7 @@
-# Per-service database access for a service built from demo-go-app, using IAM
-# authentication only: no database passwords are created, stored or rotated.
+# App-level provisioning for a service built from demo-go-app. Today that is
+# its database access, using IAM authentication only: no database passwords are
+# created, stored or rotated. Buckets, Pub/Sub and other resources the service
+# owns belong here too.
 #
 #   platform (not here)   Cloud SQL instance, network, cloudsql.iam_authentication=on
 #   this module           database, two IAM database users, grants, Workload Identity

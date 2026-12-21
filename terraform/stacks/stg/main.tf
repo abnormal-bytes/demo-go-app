@@ -1,4 +1,4 @@
-# stg: one instance of modules/data. Values are written here, not in
+# stg: one instance of modules/app-provisioning. Values are written here, not in
 # variables or tfvars files; to change stg, edit this file.
 
 terraform {
@@ -26,7 +26,7 @@ terraform {
 # its service account: no password. Unused when manage_grants is false.
 provider "postgresql" {
   scheme    = "gcppostgres"
-  host      = module.data.instance_connection_name
+  host      = module.app-provisioning.instance_connection_name
   port      = 5432
   username  = "platform-db-admin@my-project-stg.iam"
   superuser = false
@@ -34,8 +34,8 @@ provider "postgresql" {
   gcp_iam_impersonate_service_account = "platform-db-admin@my-project-stg.iam.gserviceaccount.com"
 }
 
-module "data" {
-  source = "../../modules/data"
+module "app-provisioning" {
+  source = "../../modules/app-provisioning"
 
   project_id        = "my-project-stg"
   service_name      = "demo-go-app"
@@ -49,21 +49,21 @@ module "data" {
 # Values for the chart (see charts/demo-go-app/ci/cloudsql-iam-values.yaml).
 # None is a secret: there is no password.
 output "app_service_account_email" {
-  value = module.data.app_service_account_email
+  value = module.app-provisioning.app_service_account_email
 }
 
 output "migrator_service_account_email" {
-  value = module.data.migrator_service_account_email
+  value = module.app-provisioning.migrator_service_account_email
 }
 
 output "instance_connection_name" {
-  value = module.data.instance_connection_name
+  value = module.app-provisioning.instance_connection_name
 }
 
 output "database_url" {
-  value = module.data.database_url
+  value = module.app-provisioning.database_url
 }
 
 output "migrate_database_url" {
-  value = module.data.migrate_database_url
+  value = module.app-provisioning.migrate_database_url
 }
