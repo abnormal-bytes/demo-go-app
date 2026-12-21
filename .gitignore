@@ -28,10 +28,9 @@ tools/docker/postgres/data/
 .qodo/
 
 # >>> postgres
-# Terraform: commit .terraform.lock.hcl, never state or real variable files
-terraform/.terraform/
+# Terraform: commit .terraform.lock.hcl; never state, and no tfvars (stacks hold their values in main.tf)
+terraform/**/.terraform/
 *.tfstate
 *.tfstate.*
-terraform/*.tfvars
-!terraform/terraform.tfvars.example
+terraform/**/*.tfvars
 # <<< postgres

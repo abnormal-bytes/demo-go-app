@@ -46,19 +46,7 @@ variable "migrator_kubernetes_service_account" {
 }
 
 variable "manage_grants" {
-  description = "Create the in-database grants with the PostgreSQL provider. Needs network reach to the instance and a database admin identity (see db_admin_*). Set false to apply docs/provisioning.md's SQL by hand instead."
+  description = "Create the in-database grants with the PostgreSQL provider. Needs network reach to the instance and the stack's postgresql provider to connect as a database admin. Set false to apply docs/provisioning.md's SQL by hand instead."
   type        = bool
   default     = true
-}
-
-variable "db_admin_user" {
-  description = "IAM database user (for example the platform team's db-admin service account, without .gserviceaccount.com) that may create grants. Only used when manage_grants is true."
-  type        = string
-  default     = null
-}
-
-variable "db_admin_service_account" {
-  description = "Service account email Terraform impersonates to connect as db_admin_user. Only used when manage_grants is true."
-  type        = string
-  default     = null
 }

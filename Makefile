@@ -96,7 +96,7 @@ help:
 	@echo "  make compose-reset-db         Drop the dev database"
 	@echo "  make migrate-up/down/status   Run the embedded migrations (cmd/migrate) on the dev DB"
 	@echo "  make db-seed-dev              Apply development seed data"
-	@echo "  make terraform-check          Format-check and validate terraform/"
+	@echo "  make terraform-check          Format-check terraform/ and validate every stack"
 # <<< postgres
 	@echo "  make docker-build[-test|-verify|-debug|-run|-push]"
 	@echo "  make chart-lint               Lint and render the Helm chart, and validate it against Kubernetes schemas"
@@ -261,8 +261,11 @@ image-scan:
 # >>> postgres
 terraform-check:
 	terraform -chdir=terraform fmt -check -recursive
-	terraform -chdir=terraform init -backend=false -input=false >/dev/null
-	terraform -chdir=terraform validate
+	@set -e; for stack in terraform/stacks/*/; do \
+		echo "validate $$stack"; \
+		terraform -chdir=$$stack init -backend=false -input=false >/dev/null; \
+		terraform -chdir=$$stack validate; \
+	done
 # <<< postgres
 
 # Local cluster test: the same image and chart that production uses, installed

@@ -12,7 +12,18 @@ What a service built from this template needs from whoever runs its infrastructu
 
 The service layer lives with the service because it changes with it: a new service gets its database access in the same pull request, with no ticket to a central team and no shared repo that every service edits. The platform layer stays separate because it is shared and high-risk.
 
-`terraform/` is a flat, single-stack module. Once several services use it, move the common part into a versioned module in your platform repo and leave each service with a short `module` call. If you prefer a repo per service for infrastructure, delete `terraform/`: nothing in the Go code depends on where it lives. Keep one remote state per service per environment, and run `terraform apply` from CI authenticated by Workload Identity Federation, not a key file.
+`terraform/` is laid out as modules and stacks:
+
+```
+terraform/
+  modules/data/      reusable: database, IAM identities, grants (variables, outputs and all)
+  stacks/dev/        one environment = one instance of a module: a single main.tf
+  stacks/stg/
+```
+
+A module is a class; a stack is an instance of it with its values written into the `module` block. Stacks have no `variables.tf`, `outputs.tf` or `*.tfvars` (the last is gitignored), so reading `stacks/stg/main.tf` tells you everything about staging. Add `modules/vpc`, `modules/compute` and so on when this service owns that infrastructure; today the platform owns it. Each stack has its own remote state (the `gcs` backend block; set the bucket) and its own lock file. Run `terraform apply` from CI authenticated by Workload Identity Federation, not a key file.
+
+To share a module across services, move it to a versioned module in your platform repo and point `source` at it with a `?ref=` tag. If you prefer a repo per service for infrastructure, delete `terraform/`: nothing in the Go code depends on where it lives.
 
 ## The contract
 
@@ -44,16 +55,16 @@ Workforce identity is for people, workload identity for software. Whether a give
 ## Cloud SQL with IAM authentication
 
 ```sh
-cd terraform
-cp terraform.tfvars.example terraform.tfvars   # edit
+# edit the values in terraform/stacks/dev/main.tf (project, instance, namespace, db admin)
+cd terraform/stacks/dev
 terraform init && terraform apply
 ```
 
-It creates the database, two service accounts, their IAM database users, the grants and the Workload Identity bindings, and prints `database_url`, `migrate_database_url` and the service-account emails. It refuses to plan if the instance lacks `cloudsql.iam_authentication=on`. Feed the outputs to the chart: `charts/demo-go-app/ci/cloudsql-iam-values.yaml` is a complete example (Auth Proxy sidecar on the app pod, a native-sidecar proxy on the migration Job, `serviceAccount.annotations` for Workload Identity).
+It creates the database, two service accounts, their IAM database users, the grants and the Workload Identity bindings, and outputs `database_url`, `migrate_database_url` and the service-account emails (the stack's `output` blocks sit in `main.tf`). It refuses to plan if the instance lacks `cloudsql.iam_authentication=on`. Feed the outputs to the chart: `charts/demo-go-app/ci/cloudsql-iam-values.yaml` is a complete example (Auth Proxy sidecar on the app pod, a native-sidecar proxy on the migration Job, `serviceAccount.annotations` for Workload Identity).
 
 - The URLs hold no password, so they go in plain `env`.
 - The Kubernetes ServiceAccounts must exist before the release: the migration Job is a pre-install hook and runs before the chart creates its own.
-- **Grants** are applied with the `postgresql` Terraform provider, connecting through the Cloud SQL connector as the platform's db-admin IAM user (`db_admin_user`, `db_admin_service_account`); the machine running Terraform needs a network path to the instance. Without one, set `manage_grants = false` and run the equivalent SQL once as an admin:
+- **Grants** are applied with the `postgresql` Terraform provider, connecting through the Cloud SQL connector as the platform's db-admin IAM user (the stack's `provider "postgresql"` block); the machine running Terraform needs a network path to the instance. Without one, set `manage_grants = false` in the module block and run the equivalent SQL once as an admin:
 
   ```sql
   GRANT CONNECT ON DATABASE billings TO "billings-app@my-project.iam", "billings-migrator@my-project.iam";
@@ -65,7 +76,7 @@ It creates the database, two service accounts, their IAM database users, the gra
     GRANT USAGE, SELECT ON SEQUENCES TO "billings-app@my-project.iam";
   ```
 
-**What has and has not been tested.** `terraform validate` passes against the real provider schemas, and the chart values render, pass schema validation and install into kind with a stand-in for the proxy. The Terraform has **never been applied to a real GCP project**, and the Auth Proxy with `--auto-iam-authn` has never run: expect to adjust both on first use.
+**What has and has not been tested.** `terraform validate` passes for every stack against the real provider schemas, and the chart values render, pass schema validation and install into kind with a stand-in for the proxy. The Terraform has **never been applied to a real GCP project**, and the Auth Proxy with `--auto-iam-authn` has never run: expect to adjust both on first use.
 
 ## Other places to host the database
 

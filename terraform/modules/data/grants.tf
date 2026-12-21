@@ -4,19 +4,9 @@
 #   migrator  may create objects in schema public -> it owns every table
 #   app       gets DML on whatever the migrator creates, and nothing else
 #
-# Terraform connects with the Cloud SQL connector as an IAM database user
-# (db_admin_user) by impersonating db_admin_service_account: still no password.
-# The machine running Terraform needs a network path to the instance.
-
-provider "postgresql" {
-  scheme    = "gcppostgres"
-  host      = data.google_sql_database_instance.this.connection_name
-  port      = 5432
-  username  = var.db_admin_user
-  superuser = false
-
-  gcp_iam_impersonate_service_account = var.db_admin_service_account
-}
+# The postgresql provider is configured by the stack, which connects as the
+# platform's db-admin IAM user: still no password. The machine running
+# Terraform needs a network path to the instance.
 
 resource "postgresql_grant" "connect" {
   for_each    = var.manage_grants ? { app = local.app_db_user, migrator = local.migrator_db_user } : {}

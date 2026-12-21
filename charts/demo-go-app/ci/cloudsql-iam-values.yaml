@@ -1,5 +1,5 @@
 # Cloud SQL with IAM database authentication: no passwords anywhere.
-# Matches the outputs of the terraform/ stack; see docs/provisioning.md.
+# Matches the outputs of a terraform/stacks/<env> stack; see docs/provisioning.md.
 serviceAccount:
   annotations:
     iam.gke.io/gcp-service-account: billings-app@my-project.iam.gserviceaccount.com

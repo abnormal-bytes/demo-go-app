@@ -1,8 +1,8 @@
 # Per-service database access for a service built from demo-go-app, using IAM
 # authentication only: no database passwords are created, stored or rotated.
 #
-#   platform stack (not here)   Cloud SQL instance, network, cloudsql.iam_authentication=on
-#   this stack                  database, two IAM database users, grants, Workload Identity
+#   platform (not here)   Cloud SQL instance, network, cloudsql.iam_authentication=on
+#   this module           database, two IAM database users, grants, Workload Identity
 #
 # Two identities per service:
 #   <service>-migrator   owns the schema; used only by the migration Job
@@ -98,7 +98,7 @@ resource "google_sql_user" "app" {
   lifecycle {
     precondition {
       condition     = local.iam_auth_enabled
-      error_message = "The Cloud SQL instance must have the database flag cloudsql.iam_authentication=on (set it in the platform stack)."
+      error_message = "The Cloud SQL instance must have the database flag cloudsql.iam_authentication=on (set it in the platform's Terraform)."
     }
   }
 }
@@ -112,7 +112,7 @@ resource "google_sql_user" "migrator" {
   lifecycle {
     precondition {
       condition     = local.iam_auth_enabled
-      error_message = "The Cloud SQL instance must have the database flag cloudsql.iam_authentication=on (set it in the platform stack)."
+      error_message = "The Cloud SQL instance must have the database flag cloudsql.iam_authentication=on (set it in the platform's Terraform)."
     }
   }
 }

@@ -103,7 +103,8 @@ func TestPrunedFor(t *testing.T) {
 	for path, want := range map[string]bool{
 		"cmd/migrate/main.go":                             true,
 		"internal/db/migrations/001_create_counters.sql":  true,
-		"terraform/main.tf":                               true,
+		"terraform/modules/data/main.tf":                  true,
+		"terraform/stacks/dev/main.tf":                    true,
 		"tools/clone/main.go":                             true,
 		"tools/docker/compose.yaml":                       true,
 		"charts/demo-go-app/templates/migration-job.yaml": true,
@@ -117,7 +118,7 @@ func TestPrunedFor(t *testing.T) {
 			t.Errorf("no features: prunedFor(%q) = %v; want %v", path, got, want)
 		}
 	}
-	if prunedFor("cmd/migrate/main.go", withPG) || prunedFor("terraform/main.tf", withPG) || prunedFor("tools/docker/compose.yaml", withPG) {
+	if prunedFor("cmd/migrate/main.go", withPG) || prunedFor("terraform/stacks/dev/main.tf", withPG) || prunedFor("tools/docker/compose.yaml", withPG) {
 		t.Error("postgres files pruned although postgres is enabled")
 	}
 	if !prunedFor("tools/clone/main.go", withPG) {

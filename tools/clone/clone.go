@@ -192,11 +192,6 @@ func tailor(dest string, spec Spec) error {
 			return err
 		}
 	}
-	if spec.Enabled["postgres"] {
-		return editFile(filepath.Join(dest, "terraform", "terraform.tfvars.example"), func(s string) (string, error) {
-			return strings.ReplaceAll(s, "billings", spec.Repo), nil
-		})
-	}
 	return nil
 }
 

@@ -54,13 +54,13 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 		{
 			name: "acme/ledger",
 			deps: []string{"postgres"},
-			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/main.tf", "tools/docker/compose.yaml",
+			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/modules/data/main.tf", "terraform/stacks/stg/main.tf", "tools/docker/compose.yaml",
 				"charts/ledger/templates/migration-job.yaml", "docs/provisioning.md"},
 			not: []string{"tools/clone", "internal/deps/redis"},
 			text: map[string]string{
-				"Makefile":                           "DEPENDENCIES ?= postgres\n",
-				"charts/ledger/values.yaml":          "dependencies: [postgres]",
-				"terraform/terraform.tfvars.example": `service_name                        = "ledger"`,
+				"Makefile":                     "DEPENDENCIES ?= postgres\n",
+				"charts/ledger/values.yaml":    "dependencies: [postgres]",
+				"terraform/stacks/dev/main.tf": `service_name      = "ledger"`,
 			},
 		},
 		{

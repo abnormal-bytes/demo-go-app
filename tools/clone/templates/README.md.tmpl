@@ -39,7 +39,7 @@ Requires Go, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cm
 2. Set the real contact in `SECURITY.md`.
 3. Turn on branch protection for `main` and require the CI checks.
 {{- if .Enabled.postgres}}
-4. Provision the database access: `terraform/` (see [docs/provisioning.md](docs/provisioning.md)).
+4. Provision the database access: `terraform/stacks/<env>/main.tf`: set the values, then `terraform apply` (see [docs/provisioning.md](docs/provisioning.md)).
 {{- end}}
 
 Created from `{{.TemplateMod}}@{{.SourceCommit}}` (recorded in `.template-origin`).

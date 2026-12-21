@@ -31,7 +31,7 @@ internal/
 <!-- <<< postgres -->
 charts/<service>/    Helm chart
 <!-- >>> postgres -->
-terraform/           this service's database, IAM identities and grants (the platform's Terraform lives elsewhere)
+terraform/           modules/ (reusable) and stacks/<env>/main.tf (one instance each): this service's database, IAM identities and grants; the platform's Terraform lives elsewhere
 <!-- <<< postgres -->
 <!-- >>> infra -->
 tools/docker/        docker compose for the dependencies, local development and CI only
