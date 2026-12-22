@@ -79,6 +79,23 @@ func AppMux(d Deps) http.Handler {
 
 // appChain is split out so tests can run the real middleware order around
 // routes that AppMux does not define (for example one that panics).
+//
+// The order matters; first listed is outermost:
+//   - ResolveRoute must be first: the mux only sets r.Pattern on the request it
+//     dispatches, and a middleware below that clones the request would hide the
+//     route from metrics and logs.
+//   - TraceRequests and ObserveHTTP then see every request, including panics and
+//     timeouts. RequestID comes next so everything below can log it.
+//   - LogRequest wraps recovery, so a panicking request still gets a log line
+//     with status 500.
+//   - CommonHeaders sits outside recovery and the timeout, so 500s and timeouts
+//     carry the security headers.
+//   - RecoverPanic sits outside the timeout so it catches handler panics that
+//     http.TimeoutHandler re-raises.
+//   - RouteTimeout, LimitRequestBody and CrossOriginProtection are closest to the
+//     handler. RouteTimeout wraps http.TimeoutHandler, which cannot stream, flush
+//     or hijack: a service with SSE or websockets sets REQUEST_TIMEOUT=0s and
+//     enforces its own deadlines.
 func appChain(d Deps, mux *http.ServeMux) http.Handler {
 	cfg := d.Config
 	return chain(mux,

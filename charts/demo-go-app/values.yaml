@@ -19,6 +19,19 @@ serviceAccount:
 
 # Application settings. These map one-to-one onto the service's environment
 # variables (see README.md in the repo root).
+#
+# Install:
+#   helm install my-svc charts/demo-go-app \
+#     --set image.repository=registry.example.com/team/my-svc --set image.tag=1.2.3 \
+#     --set 'config.dependencies={postgres}' \
+#     --set 'secretEnv[0].name=DATABASE_URL,secretEnv[0].secretName=my-svc-db,secretEnv[0].key=url'
+# values.schema.json rejects wrong types and unknown keys (a typo such as `confg:`
+# fails at lint/install time instead of being silently ignored).
+#
+# The management server binds to the POD IP (META_HOST, from the downward API) so
+# kubelet can probe it; it is not on the Service, and `kubectl port-forward` cannot
+# reach it. The install notes print a `kubectl debug` recipe. terminationGracePeriodSeconds
+# must exceed shutdownDrainDelay + shutdownTimeout + 3s: raise it if you raise those.
 config:
   appEnv: production # development | test | staging | production
   serviceName: "" # defaults to the chart name; used in logs and trace names
@@ -41,7 +54,7 @@ config:
   # startup: dependencies gate startup only; a later outage shows on /status and
   #   in dependency_up but keeps pods in rotation (recommended for shared backends).
   # continuous: every readiness probe re-checks them (for pod-local dependencies,
-  #   such as an Auth Proxy sidecar). See docs/dependencies.md.
+  #   such as an Auth Proxy sidecar). See the README, "Dependencies and readiness".
   readinessMode: startup
   # Order matters: drain must finish, then shutdown timeout, inside terminationGracePeriodSeconds.
   shutdownDrainDelay: 5s
@@ -49,7 +62,7 @@ config:
   # Verify bearer tokens (JWTs) from an OIDC identity provider such as Okta or
   # Auth0 (internal/auth). Off while issuer is empty. The service does not log
   # users in or keep sessions: do that at the edge (an auth proxy plus the mesh);
-  # see docs/security.md. Both values are required together.
+  # see the README, "Security". Both values are required together.
   oidc:
     issuer: ""      # https://<tenant>.okta.com/oauth2/<server> or https://<tenant>.auth0.com/
     audience: ""    # the API identifier tokens are issued for (or the proxy's client ID)

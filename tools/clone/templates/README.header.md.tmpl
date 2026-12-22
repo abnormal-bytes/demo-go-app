@@ -1,0 +1,22 @@
+# {{.Repo}}
+
+A Go service built from [{{.TemplateMod}}](https://{{.TemplateMod}}): net/http, templ + htmx, Helm chart, health/metrics/tracing built in. It runs on its own and only starts what it declares in `DEPENDENCIES`.
+{{if .Deps}}
+## Dependencies
+
+| Dependency | Environment | Local (`make run`) |
+| --- | --- | --- |
+{{- range .Deps}}
+{{- if eq . "postgres"}}
+| postgres | `DATABASE_URL`, `MIGRATE_DATABASE_URL` (migrations) | docker compose, migrated automatically |
+{{- else if eq . "redis"}}
+| redis | `REDIS_URL` | docker compose |
+{{- else if eq . "rabbitmq"}}
+| rabbitmq | `AMQP_URL` | docker compose |
+{{- end}}
+{{- end}}
+
+`DEPENDENCIES={{join .Deps ","}}` is the default for `make run`, and `config.dependencies` in `charts/{{.Repo}}/values.yaml` for Kubernetes. A pod is not ready until each has been reachable once; after that an outage shows on `/status` and in `dependency_up`. See "Dependencies and readiness" below.
+{{end}}
+Requires Go, [`templ`](https://templ.guide) (`go install github.com/a-h/templ/cmd/templ@v0.3.1118`), Docker and Helm.
+

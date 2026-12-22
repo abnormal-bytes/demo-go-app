@@ -14,6 +14,12 @@ import (
 //go:embed static
 var staticFiles embed.FS
 
+// htmx is vendored at static/js/htmx.min.js (v2.0.11, sha256
+// d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717). The CSP is
+// script-src 'self'; style-src 'self', so there is no inline script or style: put
+// CSS in static/css/app.css. htmx is configured with allowEval: false and no
+// injected indicator styles.
+//
 // StaticHandler serves the embedded static directory under the /static/ URL
 // prefix. Directory listings are disabled. Caching is one hour rather than
 // "immutable" because file names are not content-hashed, so every file also

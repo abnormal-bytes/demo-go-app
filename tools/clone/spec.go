@@ -66,7 +66,7 @@ func ParseDeps(value string) ([]string, error) {
 			name = canonical
 		}
 		if !contains(supportedDeps, name) {
-			return nil, fmt.Errorf("unknown dependency %q; supported: %s (others are added by hand, see docs/dependencies.md)",
+			return nil, fmt.Errorf("unknown dependency %q; supported: %s (others are added by hand: see the README section on dependencies)",
 				raw, strings.Join(supportedDeps, ", "))
 		}
 		if seen[name] {

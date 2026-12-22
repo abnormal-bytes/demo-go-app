@@ -22,7 +22,7 @@ import (
 // and the declared dependencies have been reachable. In the default "startup"
 // mode that second condition is checked once, before the first request is sent
 // to the pod, and never again: a later outage of a shared backend must not pull
-// every pod out of rotation at once (see docs/dependencies.md). In "continuous"
+// every pod out of rotation at once (see the README, "Dependencies and readiness"). In "continuous"
 // mode /readyz re-checks the dependencies on every probe instead.
 type Readiness struct {
 	serving    atomic.Bool

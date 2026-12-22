@@ -8,8 +8,8 @@ should do to pick the change up.
 ## Making a change
 
 1. Open an issue or a draft pull request first for anything larger than a fix.
-2. Follow [docs/conventions.md](docs/conventions.md). The principle: everything in
-   the template is exercised by a test, or it is deleted.
+2. Follow the Conventions section of the [README](README.md). The principle:
+   everything in the template is exercised by a test, or it is deleted.
 3. Run `make verify` (format, tests with the race detector and a coverage floor,
    lint, vulnerability and security scans). If you touch the chart, the Terraform,
    or the clone tool, also run `make chart-lint chart-validate`, `make terraform-check`

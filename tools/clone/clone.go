@@ -35,7 +35,6 @@ var prune = map[string][]string{
 		"charts/" + templateName + "/ci/with-postgres-values.yaml",
 		"charts/" + templateName + "/ci/cloudsql-iam-values.yaml",
 		"charts/" + templateName + "/ci/egress-values.yaml",
-		"docs/database.md", "docs/provisioning.md",
 	},
 	"infra": {"tools/docker/"},
 	// The template's own governance files: a generated service has its own owners
@@ -129,6 +128,7 @@ func generate(ctx context.Context, source, dest string, spec Spec) error {
 		return err
 	}
 	replacer := spec.replacer()
+	var readme []byte
 
 	for _, rel := range files {
 		if rel == "LICENSE" {
@@ -141,7 +141,7 @@ func generate(ctx context.Context, source, dest string, spec Spec) error {
 			spec.License = strings.TrimSpace(string(raw))
 			continue
 		}
-		if prunedFor(rel, spec.Enabled) || rel == "README.md" || rel == "SECURITY.md" {
+		if prunedFor(rel, spec.Enabled) || rel == "SECURITY.md" {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(rel))) // #nosec G304 -- listed by git ls-files
@@ -171,6 +171,12 @@ func generate(ctx context.Context, source, dest string, spec Spec) error {
 				body = formatted
 			}
 		}
+		if rel == "README.md" {
+			// The service's README is this one, with a generated header and footer
+			// (see writeGenerated), so there is a single README to maintain.
+			readme = body
+			continue
+		}
 		target := filepath.Join(dest, filepath.FromSlash(strings.ReplaceAll(rel, templateName, spec.Repo)))
 		if err := writeFile(target, body, info.Mode().Perm()); err != nil {
 			return err
@@ -188,7 +194,7 @@ func generate(ctx context.Context, source, dest string, spec Spec) error {
 			return fmt.Errorf("scaffold %s: %w", dep, err)
 		}
 	}
-	return writeGenerated(dest, spec)
+	return writeGenerated(dest, spec, readme)
 }
 
 // tailor applies the few edits that cannot be expressed as marker blocks.
@@ -210,11 +216,13 @@ func tailor(dest string, spec Spec) error {
 	return nil
 }
 
-func writeGenerated(dest string, spec Spec) error {
-	readme, err := render("templates/README.md.tmpl", spec)
+func writeGenerated(dest string, spec Spec, body []byte) error {
+	header, err := render("templates/README.header.md.tmpl", spec)
 	if err != nil {
 		return err
 	}
+	footer := fmt.Sprintf("\n---\n\nCreated from `%s@%s` (recorded in `.template-origin`).\n", spec.TemplateMod, spec.SourceCommit)
+	readme := append(append(header, bytes.TrimSpace(body)...), footer...)
 	if err := writeFile(filepath.Join(dest, "README.md"), readme, 0o644); err != nil {
 		return err
 	}
@@ -319,7 +327,7 @@ func printNextSteps(out io.Writer, spec Spec, dest string, pushed bool) {
 	}
 	fmt.Fprintln(out, "\nThen: enable branch protection on main, set the contact in SECURITY.md, add .github/CODEOWNERS and your own LICENSE, and replace the reference handlers.")
 	if spec.Enabled["postgres"] {
-		fmt.Fprintln(out, "Database access: see terraform/ and docs/provisioning.md.")
+		fmt.Fprintln(out, "Database access: see terraform/modules/app-provisioning/main.tf.")
 	}
 }
 

@@ -22,7 +22,7 @@ import (
 )
 
 // ReadinessMode controls whether dependency health keeps affecting /readyz after
-// startup. See docs/dependencies.md for when each is appropriate.
+// startup. The README ("Dependencies and readiness") explains when each is appropriate.
 type ReadinessMode string
 
 const (
@@ -90,7 +90,7 @@ type TracingConfig struct {
 // for services whose callers arrive with a bearer token from an identity
 // provider such as Okta or Auth0, either directly or forwarded by an auth proxy.
 // Logging users in and keeping their browser sessions is deliberately not the
-// service's job: do it at the edge (see docs/security.md). Empty Issuer turns
+// service's job: do it at the edge (see the README, "Security"). Empty Issuer turns
 // verification off.
 type OIDCConfig struct {
 	// Issuer is the identity provider's issuer URL. The provider's signing keys

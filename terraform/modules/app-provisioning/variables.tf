@@ -46,7 +46,7 @@ variable "migrator_kubernetes_service_account" {
 }
 
 variable "manage_grants" {
-  description = "Create the in-database grants with the PostgreSQL provider. Needs network reach to the instance and the stack's postgresql provider to connect as a database admin. Set false to apply docs/provisioning.md's SQL by hand instead."
+  description = "Create the in-database grants with the PostgreSQL provider. Needs network reach to the instance and the stack's postgresql provider to connect as a database admin. Set false to run the SQL in the header of main.tf by hand instead."
   type        = bool
   default     = true
 }

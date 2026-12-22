@@ -6,7 +6,6 @@ Dockerfile
 # Docs, chart, and local tooling are not needed to build the image.
 README.md
 SECURITY.md
-docs/
 charts/
 .github/
 

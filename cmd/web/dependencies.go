@@ -15,7 +15,7 @@ import (
 // To add a dependency (redis, rabbitmq, an upstream API, ...):
 //
 //  1. Write a deps.Factory. For a client with a ping, deps.NewFunc is enough;
-//     see docs/dependencies.md.
+//     the package documentation of internal/deps has a complete example.
 //  2. Register it below under its lowercase name.
 //  3. Set DEPENDENCIES to include that name, and give it its own env vars.
 //

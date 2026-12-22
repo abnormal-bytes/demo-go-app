@@ -55,7 +55,7 @@ func TestCloneVariantsBuildAndPass(t *testing.T) {
 			name: "acme/ledger",
 			deps: []string{"postgres"},
 			has: []string{"cmd/migrate/main.go", "internal/db/migrations", "terraform/modules/app-provisioning/main.tf", "terraform/stacks/stg/main.tf", "tools/docker/compose.yaml",
-				"charts/ledger/templates/migration-job.yaml", "docs/provisioning.md", "cmd/web/handlers/counters/counters.go"},
+				"charts/ledger/templates/migration-job.yaml", "cmd/web/handlers/counters/counters.go"},
 			not: []string{"tools/clone", "internal/deps/redis"},
 			text: map[string]string{
 				"Makefile":                     "DEPENDENCIES ?= postgres\n",
@@ -137,6 +137,22 @@ func assertGovernanceFiles(t *testing.T, dir string) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".github", "pull_request_template.md")); err != nil {
 		t.Error("the pull request template should be kept")
+	}
+	// One README, assembled from the template's: generated header, the shared
+	// body, and none of the template-only sections.
+	readme := read("README.md")
+	for _, want := range []string{"## Conventions", "## Security", "## Before production", "Created from `"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md does not contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{"## Start a new service", "## License", "make clone-test", "CONTRIBUTING.md"} {
+		if strings.Contains(readme, unwanted) {
+			t.Errorf("README.md should not contain %q (template-only)", unwanted)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs")); err == nil {
+		t.Error("there is no docs directory: the README is the documentation")
 	}
 	if got := read("SECURITY.md"); !strings.Contains(got, "security@example.com") || !strings.Contains(got, "Replace the placeholder") {
 		t.Errorf("SECURITY.md should be a placeholder, got:\n%s", got)

@@ -104,7 +104,7 @@ func realMain() error {
 
 	// Optional pieces are built here and handed to the router, which mounts the
 	// routes that need them. Handlers that need a dependency take it from the
-	// registry (deps.As); see docs/dependencies.md.
+	// registry (deps.As); see the internal/deps package documentation.
 	// >>> postgres
 	var counterHandlers *counters.Handlers
 	if pg, ok := deps.As[*postgres.Postgres](registry, postgres.Name); ok {

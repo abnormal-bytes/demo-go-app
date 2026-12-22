@@ -5,7 +5,7 @@
 // This is the whole of the service's authentication: it never logs a user in,
 // issues a token, or keeps a session. Those belong at the edge (an auth proxy
 // and the service mesh), where one place serves every service and can revoke
-// access; see docs/security.md. The service only refuses requests whose token is
+// access; see the README ("Security"). The service only refuses requests whose token is
 // not genuine, not current, or not meant for it.
 package auth
 
